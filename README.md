@@ -11,13 +11,30 @@ that removes the ads, the account and the chat.
 
 | App | For | Status |
 | --- | --- | --- |
-| [Browser](#browser) (`apps/navegador`) | Chrome, Chromium, Firefox and Zen, with mouse and keyboard | 0.6.0 |
-| [Android](#android) (`apps/android`) | Phones with Android 13 or later | 0.6.0, experimental |
-| [TV](#tv) (`apps/tv`) | A Linux mini PC connected to the TV, with a remote | 0.6.0, no longer tested on a real TV and not getting new features for now |
+| [Browser](#browser) (`apps/navegador`) | Chrome, Chromium, Firefox and Zen, with mouse and keyboard | 0.7.0 |
+| [Android](#android) (`apps/android`) | Phones with Android 13 or later | 0.7.0, experimental |
+| [TV](#tv) (`apps/tv`) | A Linux mini PC connected to the TV, with a remote | 0.7.0, no longer tested on a real TV and not getting new features for now |
 
 All three come in English and Spanish: they follow your system, and you can change it in the settings.
 
 ![Extension: a channel with its controls on top of the video, its card and chat; on the left, followed channels that are live](docs/media/escritorio-canal.jpg)
+
+## New in 0.7.0
+
+- **Sync between your devices** (extension and Android, off by default): "Continue watching" and where you left each
+  video follow you from the browser to the phone and back. Turn it on in Settings on one device, which gives you a
+  25-character code, and type that code on the others. While the app is in view, what you open or pause on one shows up
+  on the other in a few seconds. It needs no Twitch account and GoodTTV still has no servers: everything goes
+  end-to-end encrypted through public Nostr relays, which cannot read what you watch but do see each device's IP
+  address and when it syncs. [PRIVACY.md](PRIVACY.md) has the details.
+- **Pull down to refresh on Android,** in Home, the categories and a category, like in the Twitch app.
+- **Thumbnails stay up to date** in the extension and on Android. They used to stay as they were when the list was
+  first drawn, for as long as the app was open.
+- **A long pause in a live stream stays where you paused** in the extension. The picture used to jump to the live edge
+  every minute while paused.
+- **The "resumed where you left off" notice** of a video now shows once the video is playing, lasts 4 seconds and can
+  be closed. It used to sit on top of the loading screen and read like a question.
+- The TV app carries the same version number with no visible changes.
 
 ## New in 0.6.0
 
@@ -120,11 +137,11 @@ Firefox.
 
 **Install:** it is not in the stores. Download it from the
 [releases](https://github.com/mateozariquiey/GoodTTV/releases).
-- **Zen** (and Firefox Developer Edition or Nightly), with `goodttv-0.6.0.xpi`: in `about:config`, set
+- **Zen** (and Firefox Developer Edition or Nightly), with `goodttv-0.7.0.xpi`: in `about:config`, set
   `xpinstall.signatures.required` to `false`. Then, in `about:addons`, gear menu → "Install Add-on From File…".
 - **Firefox:** it only accepts unsigned add-ons temporarily: `about:debugging` → "This Firefox" → "Load Temporary
   Add-on…" and the `.xpi`. It is removed when Firefox closes.
-- **Chrome and Chromium,** on Windows too, with `goodttv-0.6.0-chrome.zip`:
+- **Chrome and Chromium,** on Windows too, with `goodttv-0.7.0-chrome.zip`:
   1. Unzip it into a folder you will keep.
   2. In `chrome://extensions`, turn on "Developer mode" (top right).
   3. Click "Load unpacked" and choose that folder.
@@ -153,11 +170,11 @@ app turns it into picture-in-picture.
 It has been tested on one phone only (a Galaxy S25 Ultra with Android 17). Whether chat stays in step with the picture
 has been checked by eye, not measured.
 
-**Install** (Android 13 or later): download `GoodTTV-0.6.0.apk` from the
-[0.6.0 release](https://github.com/mateozariquiey/GoodTTV/releases/tag/v0.6.0) on the phone and open it. Android will ask you to allow
+**Install** (Android 13 or later): download `GoodTTV-0.7.0.apk` from the
+[0.7.0 release](https://github.com/mateozariquiey/GoodTTV/releases/tag/v0.7.0) on the phone and open it. Android will ask you to allow
 installing apps from the browser or the file manager, and Play Protect may warn that it does not know the developer.
 New versions install over the old one and keep your account, because they are signed with the same key. From a
-computer, `adb install -r GoodTTV-0.6.0.apk` does the same. The signing certificate's SHA-256 fingerprint is
+computer, `adb install -r GoodTTV-0.7.0.apk` does the same. The signing certificate's SHA-256 fingerprint is
 `38:CF:EA:F9:1C:2F:8C:C4:B8:35:27:11:BD:77:7F:56:0E:A8:D5:4F:87:37:C4:91:6C:B6:BA:C8:27:32:5A:D6` (`apksigner verify --print-certs` shows it).
 
 To build it you need the Android SDK and JDK 21: see [apps/android/README.md](apps/android/README.md) (in Spanish).
@@ -202,7 +219,7 @@ x86_64) and run it; it starts full screen and needs `libfuse2`. To build it:
 ```bash
 bun install --frozen-lockfile
 bun run build && bun run start   # in a window, for testing
-bun run package:appimage         # apps/tv/dist/GoodTTV-0.6.0-x86_64.AppImage
+bun run package:appimage         # apps/tv/dist/GoodTTV-0.7.0-x86_64.AppImage
 ```
 
 ## The code

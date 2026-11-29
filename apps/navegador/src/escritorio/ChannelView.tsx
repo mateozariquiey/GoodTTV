@@ -171,7 +171,7 @@ export const ChannelView = ({
   // recientes. SEG-1: si lo sigues; seguir y dejar de seguir, en twitch.tv (D24).
   const details = useChannelDetails(channel, signedIn)
   const following = useFollowing(details.userId, signedIn)
-  useRecentChannel(details)
+  useRecentChannel(details, state.playing)
 
   // Cuánto va por detrás de un espectador normal de Twitch; el chat se retrasa lo mismo.
   const behind = useBehind(latency)
@@ -199,14 +199,15 @@ export const ChannelView = ({
   const [volume, changeVolume] = useVolume(player.setVolume)
 
   // Un clic pausa (o, tras una pausa larga, retrocede: DVR-1); dos, pantalla completa. Un clic pendiente no pasa a otro
-  // canal.
+  // canal. Sin VOD, tras una pausa larga se sigue en el directo: lo pausado ya no está en la lista, y reanudar ahí solo
+  // daría lo que quedaba en el búfer (unos 30 s) antes de que hls.js saltara.
   const { toggle: togglePlayback } = player
   const toggle = useCallback(() => {
     const paused = pausedAt.current
-    if (paused !== null && Date.now() - paused.at > DVR_PAUSE_MS && canRewind)
-      openRewind(paused.shown)
-    else togglePlayback()
-  }, [canRewind, openRewind, togglePlayback])
+    if (paused === null || Date.now() - paused.at <= DVR_PAUSE_MS) togglePlayback()
+    else if (canRewind) openRewind(paused.shown)
+    else goLive()
+  }, [canRewind, goLive, openRewind, togglePlayback])
   const surfaceClicks = useSurfaceClicks(toggle, toggleFullscreen)
   const { cancel: cancelClick } = surfaceClicks
   // biome-ignore lint/correctness/useExhaustiveDependencies: al cambiar de canal se cancela el clic pendiente.

@@ -52,8 +52,11 @@ export const useChannelDetails = (channel: Channel, signedIn: boolean): Channel 
   return details
 }
 
-// A recientes al abrirlo, y otra vez cuando se completan sus datos (con su nombre, su foto e id).
-export const useRecentChannel = (details: Channel): void => {
+// A recientes al abrirlo, y otra vez cuando se completan sus datos (con su nombre, su foto e id). Mientras suena
+// (watching), se renueva cada pocos minutos: «Seguir viendo» va por lo último que se ha visto, no por lo último que se
+// abrió, y con la sincronización (D57) eso es lo que encuentra arriba el otro dispositivo.
+const RENEW_RECENT_MS = 5 * 60_000
+export const useRecentChannel = (details: Channel, watching = false): void => {
   const latest = useRef(details)
   latest.current = details
   const recentKey = `${details.login}|${details.userId ?? ""}|${details.displayName}`
@@ -61,6 +64,14 @@ export const useRecentChannel = (details: Channel): void => {
   useEffect(() => {
     void window.api.recents.add(toRecent(latest.current))
   }, [recentKey])
+  useEffect(() => {
+    if (!watching) return undefined
+    const timer = setInterval(
+      () => void window.api.recents.add(toRecent(latest.current)),
+      RENEW_RECENT_MS,
+    )
+    return () => clearInterval(timer)
+  }, [watching])
 }
 
 // SEG-1: si la cuenta sigue el canal; null mientras no se sabe o sin cuenta. Seguir y dejar de seguir, en twitch.tv

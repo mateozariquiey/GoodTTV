@@ -6,7 +6,8 @@ directo, recientes, vídeos a medias y populares), la búsqueda, el canal con el
 y sus vídeos, los VOD y retroceder el directo, y la cuenta y los ajustes. El vídeo va debajo de la página, que es
 transparente en su sitio y pinta encima los controles. Como en la app de Twitch, al volver a Inicio el canal sigue en
 una esquina, al salir de la app pasa al PiP de Android, deslizar hacia abajo sobre el vídeo vuelve atrás, y un botón lo
-pone a pantalla completa en horizontal. Lo que suena se maneja desde la notificación, la pantalla de bloqueo y los
+pone a pantalla completa en horizontal. Tirar hacia abajo de Inicio o del directorio los refresca, también sus miniaturas.
+Lo que suena se maneja desde la notificación, la pantalla de bloqueo y los
 auriculares. Si falla la red o Twitch, vuelve a conectar sola, con un límite, y sin red espera a que vuelva sin gastar batería.
 
 ```text
@@ -19,6 +20,7 @@ web/                     las páginas (Vite, TypeScript); Gradle las compila y l
 │   ├── Vod.tsx          un VOD (VOD-1): por dónde va, velocidad, calidad, su chat y los demás vídeos del canal
 │   ├── Videos.tsx       los vídeos de un canal (COL-2), con los suyos a medias encima, y los de Inicio
 │   ├── Busqueda.tsx     la búsqueda de invitado, por relevancia, como twitch.tv
+│   ├── Refrescar.tsx    tirar hacia abajo para refrescar Inicio y el directorio (D56; el gesto, en tirar.ts)
 │   └── Emotes.tsx       los emotes al escribir (CHAT-1): sugerencias, la lista entera y la ficha de uno del chat
 ├── estilos.css          la identidad de la familia (como la extensión), a escala de dedo
 ├── api.ts               window.api (createPageApi, como la extensión), con la sesión que guarda la app

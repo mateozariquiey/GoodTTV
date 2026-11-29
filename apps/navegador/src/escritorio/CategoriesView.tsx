@@ -5,6 +5,7 @@ import {
   fromStream,
   t,
   tMensaje,
+  usePreviewVersion,
   useRefreshWhileVisible,
   useResource,
 } from "@goodttv/interfaz"
@@ -115,6 +116,11 @@ export const CategoryView = ({
   const load = useCallback(() => window.api.catalog.category(slug), [slug])
   const { refresh, resource, retry } = useResource(load)
   useRefreshWhileVisible(refresh, REFRESH_MS)
+  // Las miniaturas, al día con los refrescos, como mucho cada 5 min (como en Inicio).
+  const { version } = usePreviewVersion(
+    true,
+    resource.kind === "ready" ? resource.updatedAt : undefined,
+  )
   const back = (
     <a className="category-back" href={routeHash({ view: "categories" })}>
       <ArrowLeftIcon aria-hidden="true" />
@@ -162,6 +168,7 @@ export const CategoryView = ({
           channels={streams.map(fromStream)}
           onOpen={onOpen}
           poster={false}
+          version={version}
           withCategory={false}
         />
       )}

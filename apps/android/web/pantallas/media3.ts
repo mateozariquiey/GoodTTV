@@ -344,6 +344,8 @@ const GUARDAR_S = 5
 let seguido: { readonly video: VideoDetail; guardado: number; pausado: boolean } | null = null
 export const seguirVod = (video: VideoDetail | null): void => {
   if (video?.id === seguido?.video.id && video !== null && seguido !== null) return
+  // Al dejar un vídeo, lo último guardado sale ya hacia los otros dispositivos.
+  if (seguido !== null) window.api.sync?.changed(true)
   seguido = video === null ? null : { guardado: Number.NaN, pausado: false, video }
 }
 addEventListener("goodttv-reproductor", (event) => {
@@ -352,9 +354,18 @@ addEventListener("goodttv-reproductor", (event) => {
     return
   const pausa = detalle.pausado && !seguido.pausado
   seguido.pausado = detalle.pausado
+  // La posición con la que arranca no es un avance: abrirlo sin verlo no la guarda como lo último (con la
+  // sincronización, D57, pisaría lo avanzado en otro dispositivo).
+  if (Number.isNaN(seguido.guardado)) {
+    seguido.guardado = detalle.posicion
+    return
+  }
   if (pausa || !(Math.abs(detalle.posicion - seguido.guardado) < GUARDAR_S)) {
     seguido.guardado = detalle.posicion
     saveVodProgress(seguido.video, detalle.posicion)
+    // A los otros dispositivos (la sincronización, D57): en pausa (al pausar, o al moverse por el vídeo pausado),
+    // enseguida, que es cuando se va a seguir en otro; mientras suena, a su ritmo.
+    window.api.sync?.changed(detalle.pausado)
   }
 })
 
@@ -448,9 +459,18 @@ export const useMedia3Vod = (
       setEstado({ ...CARGANDO_VOD, posicion: inicio })
       ponerRitmo.current = ritmo.current !== 1
       if (desde === null && inicio > 0) setReanudado(inicio)
-      vodPlayback(id)
-        .then((lista) => {
-          if (activo) android.vodAbrir(id, lista, inicio)
+      // Donde se dejó, también si fue en otro dispositivo: a la vez que la lista, se espera (con un plazo corto) a la
+      // ronda de la sincronización que esté en curso (D57), y se mira otra vez.
+      Promise.all([vodPlayback(id), desde === null ? window.api.sync?.settled() : undefined])
+        .then(([lista]) => {
+          if (!activo) return
+          const alDia = desde ?? resumeAt(vodProgress(id))
+          if (alDia !== inicio) {
+            posicion.current = alDia
+            setEstado({ ...CARGANDO_VOD, posicion: alDia })
+            setReanudado(alDia > 0 ? alDia : null)
+          }
+          android.vodAbrir(id, lista, alDia)
         })
         .catch(() => {
           if (!activo) return

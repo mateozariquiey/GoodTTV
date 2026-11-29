@@ -12,6 +12,7 @@ import { ArrowSquareOutIcon, CopyIcon } from "@phosphor-icons/react"
 import type { ReactNode } from "react"
 import { android } from "../api"
 import { Avatar, Barra, Reintentar } from "./comun"
+import { Sincronizacion } from "./Sincronizacion"
 
 // La cuenta y los ajustes, desde el avatar de Inicio: la cuenta de Twitch (se vincula con un código, que se acepta en
 // twitch.tv/activate en una Custom Tab, Paginas.kt), el retraso del directo y el chat.
@@ -188,6 +189,7 @@ export const Cuenta = ({
         <h2 className="grupo__titulo">{t("Cuenta de Twitch")}</h2>
         <CuentaTwitch account={account} />
       </section>
+      <Sincronizacion />
       <section className="grupo">
         <h2 className="grupo__titulo">{t("Idioma")}</h2>
         <Segmentos

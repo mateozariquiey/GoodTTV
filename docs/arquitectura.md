@@ -15,7 +15,7 @@ apps/                     una carpeta por versión
 packages/                 código común, sin depender de una versión concreta
   contratos/              esquemas y tipos de window.api, del chat y de las teclas (Zod); sin Node
   interfaz/               lo común de la interfaz de React: datos, reproductor hls.js, chat, idioma y direcciones
-  servicios/              cuenta de Twitch, Helix, chat por EventSub y almacén local; sin Node
+  servicios/              cuenta de Twitch, Helix, chat por EventSub, almacén local y sincronización (D57); sin Node
   sin-anuncios/           empalme, relleno con el VOD y recortes (D11); sin Node
 docs/                     esta documentación
 ```
@@ -140,6 +140,15 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   (`CategoriesView.tsx`); en Android, un botón en la barra de Inicio y dos pantallas que siguen montadas debajo de lo que
   se abre desde ellas (`pantallas/Categorias.tsx`, `App.tsx`); en la TV, una pestaña con dos capas de foco, la lista y los
   directos de una (`screens/CategoriesScreen.tsx`).
+- **Las miniaturas de los directos, al día (D56; la extensión y Android):** su dirección no cambia, así que un `<img>`
+  montado no volvía a pedirla. Ahora lleva una versión (`?v=`, en `previewAt`), que el CDN de Twitch no mira, de
+  `usePreviewVersion` (`preview-version.ts`, en `@goodttv/interfaz`): una para toda la página, que solo cambia con una
+  carga nueva de la lista (sin cuenta, la de «Populares ahora») que llega con la lista a la vista, si tiene 5 min o más (lo
+  que tarda Twitch en renovarlas). Sin red no cambia, para no dejar las miniaturas en blanco. En Android, tirar hacia
+  abajo de Inicio, del directorio o de una categoría (`pantallas/Refrescar.tsx`, con el gesto en `tirar.ts`) refresca la
+  lista y la renueva siempre; sin cuenta, también «Populares ahora» (`useGuestPopular().refresh`), que además se piden
+  solos cada 2 min con Inicio a la vista, en la extensión y en Android. En la extensión, F5, que carga la página con una
+  versión nueva. La TV no la usa.
 - **Tus seguidos, por espectadores o «Recomendado para ti»** (la extensión y Android): Helix solo los da por espectadores; el
   orden recomendado es propio, con los minutos que suena cada canal en GoodTTV, en directo o en sus VOD, que pesan la
   mitad cada 14 días (`watch-time.ts`, en `@goodttv/interfaz`, en `localStorage`), y luego los abiertos hace poco.
@@ -170,6 +179,28 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   este llega; mientras, el motor sigue sirviendo al de antes su empalme (`outgoing`, en `directo.ts`).
 - **Imagen en imagen (la extensión, D32):** `togglePictureInPicture` de `useHlsPlayer` y `useVodPlayer` sobre su
   `<video>`, con el botón donde el navegador tiene la API (`PictureInPictureButton.tsx`).
+- **«Seguir viendo», en todos tus dispositivos (D57),** en la extensión y en Android, sin servidor propio y desactivada
+  hasta que se activa en Ajustes. La hace `@goodttv/servicios` (`sync/`), detrás de `window.api.sync`:
+  - **`codigo.ts`:** el código que empareja los dispositivos (25 letras) y lo que sale de él, la clave que firma y la
+    que cifra (AES-GCM, con el texto comprimido antes).
+  - **`documento.ts`:** lo que se comparte (los recientes y por dónde va cada VOD) y cómo se junta: de cada canal y de
+    cada vídeo, la versión más reciente. Lo que llega de fuera se valida con los esquemas de `@goodttv/contratos`
+    (`sync.ts`).
+  - **`relays.ts`:** lo mínimo de Nostr. Un evento firmado por dispositivo, que el relay sustituye por el siguiente, y
+    una conexión WebSocket por relay y ronda.
+  - **`motor.ts`:** las rondas. Pregunta a los relays, junta lo de los demás con lo de aquí y publica si hay algo que
+    no tengan. Una a la vez, también entre pestañas (el bloqueo de `storage.ts`). A la vista, la conexión con la que
+    lee de cada relay se queda abierta como suscripción (`query` con `live`, en `relays.ts`), y lanza una ronda en
+    cuanto otro dispositivo publica.
+
+  Lo de aquí entra y sale por las mismas operaciones que usan las pantallas: `LocalStore.mergeRecents` (los
+  recientes, dentro de su bloqueo) y `vodProgressStore` (`vod-progress.ts`, en `@goodttv/interfaz`, que cada app le pasa
+  a `createPageApi`). Así, una ronda no pisa lo que se guarda mientras habla con los relays. Las pantallas avisan con
+  `sync.changed(urgente)`: `recents.add` y la pausa de un VOD salen enseguida, y el avance de un VOD que suena, una vez
+  por minuto. Al abrir un VOD esperan a la ronda en curso (`useSyncSettled`), y al llegar algo de otro dispositivo
+  vuelven a leer Inicio (`useSyncedVersion`). En la extensión, las pestañas se enteran por `chrome.storage.onChanged`
+  (`api.ts`), y Firefox pide antes su permiso de datos. Su código se guarda como el historial que protege: en
+  `chrome.storage.local` o en el `localStorage` de la WebView.
 - **Si sigues el canal (SEG-1):** la ficha lo dice (`GET /helix/channels/followed`, con el permiso que ya había;
   `useFollowing`, en `channel-details.ts`, común con Android). Seguir
   y dejar de seguir no tiene API oficial desde 2021 (D24): el botón abre el canal en twitch.tv.
@@ -437,4 +468,5 @@ guarda los últimos 150.
 | Cambiar colores, tamaños o espaciado | `apps/tv/src/renderer/src/styles.css` en la TV, `apps/navegador/src/escritorio/desktop.css` en la extensión y `apps/android/web/estilos.css` en Android (variables en `:root`) |
 | Añadir una sección a Inicio | `packages/interfaz/src/data.ts` (`loadHome`, `toSavedHome` con `SavedHomeSchema` en `@goodttv/contratos` para que se guarde y, si debe tener su forma mientras carga, `HomeSketch`) y las pantallas de cada versión (en la TV, `screens/HomeScreen.tsx`) |
 | Otro proveedor de emotes | `packages/servicios/src/chat/emote-catalog.ts` y el host en `packages/contratos/src/chat.ts` y en la CSP de `src/renderer/index.html` |
+| Sincronizar otro dato entre dispositivos | `packages/servicios/src/sync/documento.ts` (el documento y cómo se junta), su esquema en `packages/contratos/src/sync.ts` y `SyncStores` en `sync/motor.ts`; los relays, en `SYNC_RELAYS` |
 | Una llamada nueva a Twitch | `packages/servicios/src/twitch-service.ts` → `ipc.ts` → `preload/index.ts` → `packages/contratos/src/contracts.ts` |

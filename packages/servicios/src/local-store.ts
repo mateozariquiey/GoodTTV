@@ -9,6 +9,7 @@ import {
   RecentsListSchema,
 } from "@goodttv/contratos"
 import { z } from "zod"
+import { mergeRecents, sameList } from "./sync/documento"
 
 // Recently watched channels and viewing preferences, local to this installation. Writes are
 // serialized; where the text is kept depends on the version (the TV app: an owner-only file
@@ -72,6 +73,21 @@ export class LocalStore {
       ].slice(0, RECENTS_LIMIT)
       await this.#persist({ ...stored, recents })
       return recents
+    })
+  }
+
+  // Lo que han visto otros dispositivos (la sincronización, D57) entra en los recientes de este: de cada canal, lo más
+  // reciente. Lee, junta y escribe de una vez, como addRecent, para no perder uno que se añada a la vez.
+  public mergeRecents(remote: readonly RecentChannel[]): Promise<{
+    readonly changed: boolean
+    readonly recents: readonly RecentChannel[]
+  }> {
+    return this.#serialize(async () => {
+      const stored = await this.#load()
+      const recents = mergeRecents([stored.recents, remote])
+      const changed = !sameList(stored.recents, recents)
+      if (changed) await this.#persist({ ...stored, recents })
+      return { changed, recents }
     })
   }
 

@@ -13,6 +13,8 @@
   "dependencies": {
     "@goodttv/contratos": "workspace:*",
     "@goodttv/sin-anuncios": "workspace:*",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
     "ky": "2.1.0",
     "zod": "4.6.7"
   }

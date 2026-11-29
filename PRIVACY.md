@@ -15,7 +15,10 @@ The extension keeps its data in your browser profile, in the extension's own sto
   when you open GoodTTV.
 - **A cache** of channel profile pictures (kept for a week) and of the connection speed measured on the last VOD.
 
-"Log out" in Settings deletes the Twitch session and the saved Home screen. Removing the extension deletes everything.
+- **Sync,** only if you turn it on: its code and when it last synced.
+
+"Log out" in Settings deletes the Twitch session and the saved Home screen. Removing the extension deletes everything
+on your device.
 
 ## What is sent, and to whom
 
@@ -25,6 +28,15 @@ The extension keeps its data in your browser profile, in the extension's own sto
   chat and your emotes. Linking uses Twitch's own sign-in page, so GoodTTV never sees your password.
 - **7TV, BetterTTV and FrankerFaceZ:** the Twitch id of the channel you open, to load its emotes.
 
+- **Public Nostr relays, only if you turn on sync** (off by default; in Settings): `nos.lol`, `relay.primal.net`,
+  `offchain.pub`, `nostr.mom` and `relay.nostr.net`. They are run by third parties, not by GoodTTV. Sync shares the
+  channels you opened recently and where you left each VOD between your own devices. Each device publishes that data
+  encrypted with a key derived from a code that only your devices have, so the relays cannot read it. They do see each
+  device's IP address, a public key that is the same for all your devices, the size of the data and when it is
+  published. Turning sync off on a device asks the relays to delete what that device published, and what is left
+  expires by itself after 90 days without syncing. Anyone who has the code can read what is synced, so treat it like
+  a password. Firefox asks for your permission before the extension sends this data.
+
 Nothing else is sent anywhere. Twitch's and those services' own privacy policies apply to what they receive.
 
 ## Permissions
@@ -33,6 +45,7 @@ Nothing else is sent anywhere. Twitch's and those services' own privacy policies
 - **`contextMenus`:** for "Abrir en GoodTTV" when you right-click a twitch.tv link.
 - **Access to the sites listed above:** to play streams and VODs and to load chat and emotes from the extension's own
   tab.
+- **Browsing activity** (Firefox only, optional): asked when you turn on sync, and given up when you turn it off.
 
 ## Contact
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { avatarAt } from "./channel"
+import { avatarAt, previewAt } from "./channel"
 
 const PHOTO = "https://static-cdn.jtvnw.net/jtv_user_pictures/abc-profile_image-300x300.png"
 
@@ -25,5 +25,22 @@ describe("avatarAt", () => {
     expect(avatarAt(PHOTO.replace("300x300", "70x70"), 32, 1)).toBe(
       PHOTO.replace("300x300", "50x50"),
     )
+  })
+})
+
+describe("previewAt", () => {
+  const PREVIEW = "https://static-cdn.jtvnw.net/previews-ttv/live_user_ibai-640x360.jpg"
+
+  it("pide la miniatura al tamaño dado", () => {
+    expect(previewAt(PREVIEW, 440, 248)).toBe(PREVIEW.replace("640x360", "440x248"))
+    expect(previewAt(undefined, 440, 248)).toBeUndefined()
+  })
+
+  it("con una versión, la añade como consulta, después del tamaño", () => {
+    expect(previewAt(PREVIEW, 440, 248, 36)).toBe(`${PREVIEW.replace("640x360", "440x248")}?v=10`)
+    expect(previewAt(PREVIEW, 440, 248, 1_764_000_000_000)).not.toBe(
+      previewAt(PREVIEW, 440, 248, 1_764_000_000_001),
+    )
+    expect(previewAt(undefined, 440, 248, 36)).toBeUndefined()
   })
 })

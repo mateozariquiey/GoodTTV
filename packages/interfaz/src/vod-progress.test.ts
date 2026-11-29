@@ -7,6 +7,7 @@ import {
   saveVodProgress,
   unfinishedVods,
   vodProgress,
+  vodProgressStore,
   vodTileProgress,
 } from "./vod-progress"
 
@@ -95,5 +96,27 @@ describe("la tarjeta de un vídeo", () => {
     const storage = memory()
     saveVodProgress(video("4", 3600), 900, storage)
     expect(vodTileProgress("4", true, storage).ratio).toBeNull()
+  })
+})
+
+describe("lo guardado, para la sincronización", () => {
+  it("da lo que tiene la forma que se sincroniza, y al escribir se queda lo de aquí que no la tiene", () => {
+    const storage = memory()
+    saveVodProgress(video("1"), 100, storage, 1000)
+    // Guardado por la app, pero con una miniatura más larga de lo que se sincroniza: no sale, y no se pierde.
+    saveVodProgress({ ...video("2"), thumbnail: `https://${"a".repeat(600)}` }, 200, storage, 2000)
+    const store = vodProgressStore(storage)
+    expect(store.read().map((entry) => entry.id)).toEqual(["1"])
+    const other = { ...store.read()[0], at: 300, id: "3", updatedAt: 3000 }
+    store.write([...store.read(), other] as never)
+    expect(vodProgress("1", storage)?.at).toBe(100)
+    expect(vodProgress("2", storage)?.at).toBe(200)
+    expect(vodProgress("3", storage)?.at).toBe(300)
+    // De fuera llega ese mismo vídeo: gana lo guardado más tarde, sea lo de aquí o lo de fuera.
+    const same = { ...store.read()[0], id: "2" }
+    store.write([{ ...same, at: 50, updatedAt: 1500 }] as never)
+    expect(vodProgress("2", storage)?.at).toBe(200)
+    store.write([{ ...same, at: 900, updatedAt: 2500 }] as never)
+    expect(vodProgress("2", storage)?.at).toBe(900)
   })
 })

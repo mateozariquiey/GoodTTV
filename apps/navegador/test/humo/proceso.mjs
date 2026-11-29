@@ -6,12 +6,21 @@ import { rm } from "node:fs/promises"
 const COMMAND_MS = 30_000
 
 // Lanza el navegador y espera la dirección del WebSocket que escribe por stderr. wayland: socket de un compositor del
-// laboratorio (herramientas/laboratorio/weston.sh) para usar la GPU sin tocar la pantalla del usuario.
-export const launch = async (executable, args, profile, addressPattern, wayland = undefined) => {
+// laboratorio (herramientas/laboratorio/weston.sh) para usar la GPU sin tocar la pantalla del usuario. extraEnv: variables
+// que necesita ese navegador.
+export const launch = async (
+  executable,
+  args,
+  profile,
+  addressPattern,
+  wayland = undefined,
+  extraEnv = {},
+) => {
   const env = { ...process.env }
   delete env.DISPLAY // sin ventana: nunca la pantalla del usuario
   delete env.WAYLAND_DISPLAY
   if (wayland !== undefined) env.WAYLAND_DISPLAY = wayland
+  Object.assign(env, extraEnv) // después: una prueba puede pedir su propia pantalla (DISPLAY de un Xvfb)
   const child = spawn(executable, args, { env, stdio: ["ignore", "ignore", "pipe"] })
   // Si se corta la prueba (Ctrl+C), el navegador y el perfil temporal se van igual.
   const onSignal = () => void stop().finally(() => process.exit(130))

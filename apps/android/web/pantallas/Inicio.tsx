@@ -11,6 +11,9 @@ import {
   tMensaje,
   unfinishedVods,
   useGuestPopular,
+  usePreviewVersion,
+  useRefreshOnReturnHome,
+  useRefreshWhileVisible,
 } from "@goodttv/interfaz"
 import {
   ArrowsDownUpIcon,
@@ -18,15 +21,17 @@ import {
   SquaresFourIcon,
   UserIcon,
 } from "@phosphor-icons/react"
-import { type ReactNode, useEffect, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useState } from "react"
 import { Avatar, Reintentar } from "./comun"
 import { Opciones } from "./controles"
+import { Refrescar } from "./Refrescar"
 import { routeHash, useAtrasCierra } from "./rutas"
 import { VideoItem } from "./Videos"
 
 type Open = (channel: Channel) => void
 
 const GUEST_PLACEHOLDERS = 8 // la forma de «Populares ahora» sin cuenta, mientras llega
+const GUEST_REFRESH_MS = 120_000 // como los directos de Inicio (App.tsx)
 type Account = { readonly displayName: string; readonly profileImageUrl?: string | undefined }
 
 // Inicio: arriba el logo, la búsqueda, las categorías (D49) y el avatar (la cuenta y los ajustes); debajo, los seguidos en directo (por
@@ -44,11 +49,19 @@ const linkProps = (channel: Channel, onOpen: Open) => ({
   },
 })
 
-const Directo = ({ channel, onOpen }: { readonly channel: Channel; readonly onOpen: Open }) => (
+const Directo = ({
+  channel,
+  onOpen,
+  version,
+}: {
+  readonly channel: Channel
+  readonly onOpen: Open
+  readonly version: number
+}) => (
   <li>
     <a className="directo" {...linkProps(channel, onOpen)}>
       <span className="directo__miniatura">
-        <img alt="" loading="lazy" src={previewAt(channel.thumbnailUrl, 440, 248)} />
+        <img alt="" loading="lazy" src={previewAt(channel.thumbnailUrl, 440, 248, version)} />
         {channel.viewerCount === undefined ? null : (
           <span className="directo__espectadores">
             <i aria-hidden="true" />
@@ -87,16 +100,19 @@ const Huecos = ({ count }: { readonly count: number }) => (
   </ul>
 )
 
+// version: la de las miniaturas (usePreviewVersion), para que se vuelvan a pedir cuando toca.
 export const Lista = ({
   channels,
   onOpen,
+  version,
 }: {
   readonly channels: readonly Channel[]
   readonly onOpen: Open
+  readonly version: number
 }) => (
   <ul className="directos">
     {channels.map((channel) => (
-      <Directo channel={channel} key={channel.login} onOpen={onOpen} />
+      <Directo channel={channel} key={channel.login} onOpen={onOpen} version={version} />
     ))}
   </ul>
 )
@@ -137,6 +153,7 @@ export const Inicio = ({
   hidden,
   onOpen,
   onOrder,
+  onRefresh,
   onRetry,
   onRetryAccount,
   order,
@@ -145,6 +162,7 @@ export const Inicio = ({
   resource,
   signedIn,
   sketch,
+  synced,
   unreachable,
 }: {
   readonly account: Account | undefined
@@ -152,7 +170,8 @@ export const Inicio = ({
   readonly hidden: boolean // hay otra pantalla encima: Inicio sigue montado, para volver donde estaba
   readonly onOpen: Open
   readonly onOrder: (order: FollowedOrder) => void
-  readonly onRetry: () => void
+  readonly onRefresh: () => Promise<void> // los directos de ahora (useHome)
+  readonly onRetry: () => Promise<void>
   readonly onRetryAccount: () => Promise<void>
   readonly order: FollowedOrder
   readonly popular: readonly Channel[]
@@ -160,14 +179,15 @@ export const Inicio = ({
   readonly resource: Resource<HomeData>
   readonly signedIn: boolean
   readonly sketch: HomeSketch | undefined // lo guardado es de hace rato: la forma de las listas, mientras llega lo de ahora
+  readonly synced: number // cambia al llegar algo de otro dispositivo (useSyncedVersion)
   readonly unreachable: string | undefined // no se pudo comprobar la cuenta: el motivo
 }) => {
   // Los VOD a medias, para seguir donde se dejaron: se leen otra vez al volver a Inicio (sigue montado debajo, con lo de
-  // antes, para no moverse mientras no se ve).
+  // antes, para no moverse mientras no se ve) y, a la vista, al llegar algo de otro dispositivo (synced).
   const [vods, setVods] = useState(aMedias)
   useEffect(() => {
     if (!hidden) setVods(aMedias())
-  }, [hidden])
+  }, [hidden, synced])
   // Con vídeos a medias, se elige arriba qué ver: debajo de la lista de canales hacía falta recorrerla entera.
   const [vista, setVista] = useState<"directo" | "videos">("directo")
   const enVideos = vista === "videos" && vods.length > 0
@@ -177,7 +197,30 @@ export const Inicio = ({
       {following.length > 0 ? <span className="seccion__cuenta">{following.length}</span> : null}
     </>
   )
-  const guest = useGuestPopular(!signedIn && resource.kind === "ready" && unreachable === undefined)
+  const guestShown = !signedIn && resource.kind === "ready" && unreachable === undefined
+  const guest = useGuestPopular(guestShown)
+  // Sin cuenta, «Populares ahora» va al ritmo de los directos con cuenta (que los traen en su carga): se piden otra vez
+  // cada 2 min con Inicio a la vista y al volver a él. Sin esto eran los de cuando se abrió la app, con sus miniaturas.
+  const { refresh: refreshPopular } = guest
+  const refreshGuest = useCallback(() => {
+    if (guestShown && !hidden) void refreshPopular()
+  }, [guestShown, hidden, refreshPopular])
+  useRefreshWhileVisible(refreshGuest, GUEST_REFRESH_MS)
+  useRefreshOnReturnHome(!hidden, refreshGuest)
+  // Las miniaturas que se ven son las de la lista de Inicio o, sin cuenta, las de los populares de invitado.
+  const listed = resource.kind === "ready" ? resource.updatedAt : undefined
+  const previews = usePreviewVersion(!hidden, signedIn ? listed : guest.updatedAt)
+  // Tirar para refrescar: los directos (sin cuenta, también los populares), sus miniaturas y los vídeos a medias. Sin
+  // poder comprobar la cuenta, o con Inicio en error, lo mismo que «Reintentar».
+  const refrescar = (): Promise<unknown> => {
+    previews.renew()
+    setVods(aMedias())
+    // Y lo de los otros dispositivos (la sincronización, D57): si trae algo, Inicio lo vuelve a leer.
+    void window.api.sync?.now()
+    if (unreachable !== undefined) return onRetryAccount()
+    if (resource.kind === "error") return onRetry()
+    return Promise.all([onRefresh(), guestShown ? guest.refresh() : undefined])
+  }
   // Sin poder comprobar la cuenta no se pide nada a Twitch: lo que se ve, si hay algo, es lo de la última vez.
   const notice =
     unreachable === undefined ? null : (
@@ -196,7 +239,7 @@ export const Inicio = ({
     body = (
       <div className="aviso">
         <p>{t("No se pudo cargar Inicio ({error}).", { error: tMensaje(resource.message) })}</p>
-        <button className="boton" onClick={onRetry} type="button">
+        <button className="boton" onClick={() => void onRetry()} type="button">
           {t("Reintentar")}
         </button>
       </div>
@@ -253,7 +296,7 @@ export const Inicio = ({
                 ) : following.length === 0 ? (
                   <p className="nota">{t("Ninguno de tus seguidos está en directo ahora.")}</p>
                 ) : (
-                  <Lista channels={following} onOpen={onOpen} />
+                  <Lista channels={following} onOpen={onOpen} version={previews.version} />
                 )}
               </section>
             ) : (
@@ -282,7 +325,11 @@ export const Inicio = ({
             {popular.length + guest.channels.length > 0 ? (
               <section>
                 <h2 className="seccion">{t("Populares ahora")}</h2>
-                <Lista channels={signedIn ? popular : guest.channels} onOpen={onOpen} />
+                <Lista
+                  channels={signedIn ? popular : guest.channels}
+                  onOpen={onOpen}
+                  version={previews.version}
+                />
               </section>
             ) : (sketch?.popular ?? 0) > 0 || guest.loading ? (
               <section>
@@ -330,6 +377,7 @@ export const Inicio = ({
           )}
         </a>
       </header>
+      <Refrescar alRefrescar={refrescar} />
       <main className="inicio__cuerpo">{body}</main>
     </div>
   )

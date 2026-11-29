@@ -3,8 +3,9 @@
 // de Android lo da la app por el puente de MainActivity.kt:
 //   - la sesión de Twitch, cifrada con el Keystore (Sesion.kt);
 //   - la versión y que la pantalla no se apague mientras se ve un directo.
-// Las preferencias, los recientes e Inicio de la última vez, en el localStorage de la WebView.
+// Las preferencias, los recientes, Inicio de la última vez y la sincronización, en el localStorage de la WebView.
 import type { AppApi } from "@goodttv/contratos"
+import { vodProgressStore } from "@goodttv/interfaz"
 import {
   createPageApi,
   pageStorage,
@@ -84,6 +85,9 @@ export const createAndroidApi = (android: Android): AppApi => {
     // También escribe en el chat (CHAT-1, D24).
     scopes: TWITCH_CHAT_SCOPES,
     setWatching: async (watching) => android.mantenerPantalla(watching),
+    // «Seguir viendo», con los otros dispositivos de la persona (D57). Su código va en el localStorage de la WebView,
+    // como el historial que protege: la app no deja sus datos en las copias de Android.
+    sync: { settings: localData(storage, "sincronizacion"), vods: vodProgressStore(storage) },
     tokens: sesion(android),
     version: android.version(),
     // Los VOD (VOD-1), como invitado y por la red nativa (red-nativa.ts).

@@ -5,8 +5,14 @@ import {
   idiomaElegido,
   LATENCY_MODES,
   LATENCY_ORDER,
+  syncCodeHint,
+  syncedAtText,
+  syncIntro,
+  syncJoinFailure,
+  syncPrivacy,
   t,
   tMensaje,
+  useSync,
 } from "@goodttv/interfaz"
 import { QRCodeSVG } from "qrcode.react"
 import { type ReactNode, useState } from "react"
@@ -241,6 +247,145 @@ const GridSwitch = () => {
   )
 }
 
+// La sincronización con los otros dispositivos de la persona (D57): desactivada hasta que la activa aquí, con un código
+// nuevo, o se une con el de otro dispositivo. El código no se enseña hasta que se pide: quien lo ve puede leer lo
+// sincronizado.
+const SyncGroup = () => {
+  const sync = useSync()
+  const [code, setCode] = useState("")
+  const [failure, setFailure] = useState<string>()
+  const [shown, setShown] = useState(false)
+  const [copied, setCopied] = useState(false)
+  if (sync === undefined) return null
+  const { busy, status } = sync
+  const join = (): void => {
+    setFailure(undefined)
+    void sync.join(code).then((reason) => {
+      if (reason === undefined) setCode("")
+      else setFailure(syncJoinFailure(reason))
+    })
+  }
+  const copy = (text: string): void => {
+    void navigator.clipboard.writeText(text).then(
+      () => setCopied(true),
+      () => undefined,
+    )
+  }
+  return (
+    <section className="settings-group">
+      <h2 className="settings-group__title">{t("Sincronización")}</h2>
+      {status === undefined ? (
+        <p className="page__note">{t("Cargando…")}</p>
+      ) : status.kind === "off" ? (
+        <div>
+          <p className="setting__hint setting__hint--lead">{syncIntro()}</p>
+          <Row label={t("Empezar en este dispositivo")}>
+            <button
+              className="button button--primary"
+              disabled={busy}
+              onClick={() => {
+                setShown(true)
+                setFailure(undefined)
+                // Sin activarse: Firefox no ha dado su permiso.
+                void sync.enable().then((on) => {
+                  if (!on) setFailure(syncJoinFailure("permiso"))
+                })
+              }}
+              type="button"
+            >
+              {t("Activar")}
+            </button>
+          </Row>
+          <form
+            className="setting"
+            onSubmit={(event) => {
+              event.preventDefault()
+              join()
+            }}
+          >
+            <label className="setting__label" htmlFor="sync-code">
+              {t("Ya está activada en otro")}
+            </label>
+            <span className="setting__actions">
+              <input
+                autoCapitalize="characters"
+                autoComplete="off"
+                className="sync-code sync-code--input"
+                id="sync-code"
+                onChange={(event) => setCode(event.target.value)}
+                placeholder={t("Su código")}
+                spellCheck={false}
+                value={code}
+              />
+              <button className="button" disabled={busy || code.trim() === ""} type="submit">
+                {t("Unirse")}
+              </button>
+            </span>
+          </form>
+          {failure === undefined ? null : (
+            <p className="setting__warning" role="alert">
+              {failure}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div>
+          <Row
+            label={
+              <span>
+                {t("Activada.")} {syncedAtText(status.syncedAt)}
+              </span>
+            }
+          >
+            <span className="setting__actions">
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() => void sync.now()}
+                type="button"
+              >
+                {t("Sincronizar ahora")}
+              </button>
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() => {
+                  setShown(false)
+                  void sync.disable()
+                }}
+                type="button"
+              >
+                {t("Dejar de sincronizar")}
+              </button>
+            </span>
+          </Row>
+          {status.problem === null ? null : (
+            <p className="setting__warning" role="alert">
+              {tMensaje(status.problem)}
+            </p>
+          )}
+          <Row label={t("Código para tus otros dispositivos")}>
+            {shown ? (
+              <span className="setting__actions">
+                <code className="sync-code">{status.code}</code>
+                <button className="button" onClick={() => copy(status.code)} type="button">
+                  {copied ? t("Copiado") : t("Copiar")}
+                </button>
+              </span>
+            ) : (
+              <button className="button" onClick={() => setShown(true)} type="button">
+                {t("Ver el código")}
+              </button>
+            )}
+          </Row>
+          <p className="setting__hint">{syncCodeHint()}</p>
+        </div>
+      )}
+      <p className="setting__hint">{syncPrivacy()}</p>
+    </section>
+  )
+}
+
 export const SettingsView = ({
   account,
   onPreferences,
@@ -258,6 +403,7 @@ export const SettingsView = ({
       <h2 className="settings-group__title">{t("Cuenta")}</h2>
       <AccountGroup account={account} status={status} />
     </section>
+    <SyncGroup />
     <section className="settings-group">
       <h2 className="settings-group__title">{t("Idioma")}</h2>
       <Row label={t("Idioma de la interfaz")}>

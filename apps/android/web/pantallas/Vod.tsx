@@ -6,6 +6,7 @@ import {
   idiomaActual,
   t,
   useReplayChat,
+  useResumedNotice,
   useStoryboard,
   useVodDetail,
 } from "@goodttv/interfaz"
@@ -15,6 +16,7 @@ import {
   ChatTextIcon,
   CornersInIcon,
   CornersOutIcon,
+  XIcon,
 } from "@phosphor-icons/react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { android } from "../api"
@@ -39,10 +41,9 @@ import { ChannelVideos } from "./Videos"
 // Un VOD (VOD-1): como un canal, con el vídeo arriba y, en horizontal, a pantalla completa. Encima, la barra para
 // moverse por él (con sus miniaturas al arrastrar), pausa con 10 s a cada lado, la velocidad y la calidad; debajo, la
 // ficha (su foto y su nombre llevan al canal) y, en pestañas, el chat del vídeo a la par de la imagen y los demás vídeos
-// del canal, con este marcado: un VOD no es un callejón. Reanuda donde se dejó y lo dice, con la opción de empezar desde
-// el principio. Retrocediendo un directo (DVR-1, «live»), sin guardar por dónde va y con «Ir al directo».
+// del canal, con este marcado: un VOD no es un callejón. Reanuda donde se dejó y lo dice al sonar, con la opción de volver
+// al principio. Retrocediendo un directo (DVR-1, «live»), sin guardar por dónde va y con «Ir al directo».
 
-const REANUDADO_MS = 8000
 const VELOCIDADES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 const PRECALENTAR_MS = 20_000 // retrocediendo un directo, su empalme se mantiene caliente para volver rápido
 const velocidadDe = (valor: number): string => valor.toLocaleString(idiomaActual())
@@ -108,14 +109,8 @@ export const Vod = ({ at, id, live, preferences }: Props) => {
   const playing = reproduciendo && !estado.pausado
   const showControls = despierto || !playing || hoja !== null || arrastrando
 
-  // Reanudado: lo dice unos segundos, con la opción de empezar desde el principio.
-  const [reanudadoVisible, setReanudadoVisible] = useState(false)
-  useEffect(() => {
-    if (reanudado === null) return undefined
-    setReanudadoVisible(true)
-    const timer = setTimeout(() => setReanudadoVisible(false), REANUDADO_MS)
-    return () => clearTimeout(timer)
-  }, [reanudado])
+  // Reanudado: lo dice unos segundos cuando ya suena, con la opción de volver al principio.
+  const [reanudadoVisible, quitarReanudado] = useResumedNotice(reanudado, playing)
 
   const duracion = estado.duracion ?? video?.seconds ?? 0
   const { irA, saltar } = player
@@ -191,17 +186,30 @@ export const Vod = ({ at, id, live, preferences }: Props) => {
         ) : null}
         {reanudadoVisible && reanudado !== null ? (
           <div className="reanudado" role="status">
-            {t("Sigues donde lo dejaste ({clock}).", { clock: formatClock(reanudado) })}
+            <span className="reanudado__texto">
+              {t("Sigues donde lo dejaste ({clock}).", { clock: formatClock(reanudado) })}
+              <button
+                className="reanudado__principio"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  quitarReanudado()
+                  irA(0)
+                }}
+                type="button"
+              >
+                <ArrowCounterClockwiseIcon aria-hidden="true" /> {t("Volver al principio")}
+              </button>
+            </span>
             <button
-              className="reanudado__principio"
+              aria-label={t("Cerrar")}
+              className="reanudado__cerrar"
               onClick={(event) => {
                 event.stopPropagation()
-                setReanudadoVisible(false)
-                irA(0)
+                quitarReanudado()
               }}
               type="button"
             >
-              <ArrowCounterClockwiseIcon aria-hidden="true" /> {t("Desde el principio")}
+              <XIcon aria-hidden="true" />
             </button>
           </div>
         ) : null}

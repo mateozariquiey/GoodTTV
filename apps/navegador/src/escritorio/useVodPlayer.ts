@@ -162,14 +162,23 @@ export const useVodPlayer = (
 
     // Solo si ha cambiado desde lo último que guardó esta pestaña: una pestaña pausada que se cierra no debe pisar lo
     // que otra ha avanzado con el mismo vídeo.
-    let lastSaved = Number.NaN
-    const save = (): void => {
-      if (!track || media.readyState === 0 || Math.abs(media.currentTime - lastSaved) < 1) return
-      lastSaved = media.currentTime
-      saveVodProgress(video, media.currentTime)
+    // Empieza en la posición de arranque: abrirlo sin verlo no la guarda como lo último (con la sincronización, D57,
+    // pisaría lo avanzado en otro dispositivo).
+    let lastSaved = start
+    // A los otros dispositivos (la sincronización, D57), al ritmo de la reproducción mientras suena (urgent: false) y
+    // enseguida al pausar, ocultarse o dejarlo: es cuando se va a seguir en otro.
+    const store = (urgent: boolean): void => {
+      if (!track || media.readyState === 0) return
+      if (Math.abs(media.currentTime - lastSaved) >= 1) {
+        lastSaved = media.currentTime
+        saveVodProgress(video, media.currentTime)
+      }
+      // También sin nada nuevo que guardar: una pausa justo después de guardar adelanta lo que iba a salir al minuto.
+      window.api.sync?.changed(urgent)
     }
+    const save = (): void => store(true)
     const saver = setInterval(() => {
-      if (!media.paused) save()
+      if (!media.paused) store(false)
     }, SAVE_MS)
     const onHidden = (): void => {
       if (document.visibilityState === "hidden") save()
@@ -180,7 +189,7 @@ export const useVodPlayer = (
       save()
       if (active) patch({ playing: false })
     })
-    media.addEventListener("seeked", save)
+    media.addEventListener("seeked", () => store(media.paused))
     media.addEventListener("playing", () => active && patch({ phase: "ready", playing: true }))
     media.addEventListener("ended", () => {
       save()

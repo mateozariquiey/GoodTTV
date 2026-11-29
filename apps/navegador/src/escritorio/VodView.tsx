@@ -8,7 +8,9 @@ import {
   prewarmStream,
   t,
   useReplayChat,
+  useResumedNotice,
   useStoryboard,
+  useSyncSettled,
   useVodDetail,
   useWatchTime,
 } from "@goodttv/interfaz"
@@ -17,6 +19,7 @@ import {
   ArrowSquareOutIcon,
   PauseIcon,
   PlayIcon,
+  XIcon,
 } from "@phosphor-icons/react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Avatar } from "./Avatar"
@@ -42,11 +45,10 @@ import { ChannelVideos } from "./Videos"
 import { usePageSeen } from "./visibilidad"
 
 // Un VOD (VOD-1): como un canal en directo, con la barra para moverse por el vídeo (con sus miniaturas al pasar el
-// ratón), la velocidad, la calidad y el chat del vídeo a la par de la imagen. Reanuda donde se dejó y lo dice, con la
-// opción de empezar desde el principio. Atajos como en YouTube: Espacio o K, J y L o ← → (10 s), 0-9 (a ese décimo),
+// ratón), la velocidad, la calidad y el chat del vídeo a la par de la imagen. Reanuda donde se dejó y lo dice al sonar, con
+// la opción de volver al principio. Atajos como en YouTube: Espacio o K, J y L o ← → (10 s), 0-9 (a ese décimo),
 // M, F, T y C.
 
-const RESUMED_MS = 8000
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 const WARM_PING_MS = 20_000 // retrocediendo un directo, su empalme se mantiene caliente para volver rápido
 
@@ -95,9 +97,12 @@ export const VodView = ({
   const liveQuality = live === undefined ? null : chosenLiveQuality()
   // Cada pestaña suena por su cuenta (D48). Abierta sin verse, espera a que se mire (visibilidad.ts).
   const seen = usePageSeen()
+  // Donde se dejó, también si fue en otro dispositivo: espera, con un plazo corto, a la ronda de la sincronización que
+  // esté en curso (D57). Retrocediendo un directo no hace falta: empieza donde se pide.
+  const settled = useSyncSettled(id)
   const player = useVodPlayer(
     surface,
-    seen ? video : null,
+    seen && (settled || live !== undefined) ? video : null,
     start ?? at ?? null,
     live === undefined,
     liveQuality,
@@ -134,14 +139,8 @@ export const VodView = ({
   const [menu, setMenu] = useState<"rate" | "quality" | null>(null)
   const showControls = awake || !state.playing || menu !== null
 
-  // Reanudado: lo dice unos segundos, con la opción de empezar desde el principio.
-  const [resumedShown, setResumedShown] = useState(false)
-  useEffect(() => {
-    if (state.resumedFrom === null) return undefined
-    setResumedShown(true)
-    const timer = setTimeout(() => setResumedShown(false), RESUMED_MS)
-    return () => clearTimeout(timer)
-  }, [state.resumedFrom])
+  // Reanudado: lo dice unos segundos cuando ya suena, con la opción de volver al principio.
+  const [resumedShown, hideResumed] = useResumedNotice(state.resumedFrom, state.playing)
 
   const { setVolume, toggleMuted, toggle, skip, seek } = player
   const [volume, changeVolume] = useVolume(setVolume)
@@ -268,12 +267,20 @@ export const VodView = ({
               <button
                 className="resumed__restart"
                 onClick={() => {
-                  setResumedShown(false)
+                  hideResumed()
                   seek(0)
                 }}
                 type="button"
               >
-                <ArrowCounterClockwiseIcon aria-hidden="true" /> {t("Desde el principio")}
+                <ArrowCounterClockwiseIcon aria-hidden="true" /> {t("Volver al principio")}
+              </button>
+              <button
+                aria-label={t("Cerrar")}
+                className="resumed__close"
+                onClick={hideResumed}
+                type="button"
+              >
+                <XIcon aria-hidden="true" />
               </button>
             </div>
           ) : null}

@@ -72,6 +72,8 @@ afecta hoy. De D19 a D29 hay un resumen y un detalle que no se publica, y el ín
 | [D53](#d53) | En la extensión, los fragmentos del directo no se guardan en la caché de red. | extensión | vigente |
 | [D54](#d54) | Un directo que se queda parado de verdad ofrece «Reintentar», y los errores de medios se recuperan con tope. | extensión y TV | vigente |
 | [D55](#d55) | «Populares» sale por un solo camino, también con cuenta, y Esc con un menú del reproductor abierto solo lo cierra. | todas | vigente |
+| [D56](#d56) | En Android se tira hacia abajo para refrescar Inicio y el directorio, y las miniaturas se renuevan a la vista cada 5 min. | extensión y Android | vigente |
+| [D57](#d57) | «Seguir viendo» se sincroniza entre los dispositivos de una persona, cifrado de extremo a extremo por relays públicos de Nostr y emparejando con un código, sin servidor propio. | extensión y Android | vigente |
 
 ## 1. Auditoría breve
 
@@ -1002,6 +1004,128 @@ auditoría de noviembre.
   («Just Chatting», no «Charlando»), también sin cuenta y en los directos de una categoría, como en el resto de la app.
 - **Con un menú del reproductor abierto, Esc solo lo cierra,** también en un VOD (`ControlsMenu`). En un VOD, ese Esc
   salía además del modo teatro o volvía a Inicio.
+
+<a id="d56"></a>**D56. Tirar para refrescar en Android, y las miniaturas al día (28 nov).** Lo pidió el usuario: en Android no había
+forma de refrescar a mano la lista de directos ni sus miniaturas, y quería el gesto de la app de Twitch. En la extensión le
+vale F5. Las miniaturas, además, no se renovaban nunca mientras su `<img>` seguía montado, porque su dirección es siempre la
+misma: en Android, Inicio no se desmonta, y eran las de cuando se abrió la app.
+- **El gesto, en Inicio, el directorio y una categoría de Android** (`pantallas/Refrescar.tsx`, con las cuentas en
+  `tirar.ts`). Con la pantalla arriba del todo, arrastrar hacia abajo saca el círculo de Android de debajo de la barra, por
+  encima del contenido, que no se mueve. Baja la mitad que el dedo, como `SwipeRefreshLayout`: con 136 px de dedo (64 del
+  círculo), soltar refresca, y el círculo gira donde está hasta que termina la carga, 0,6 s como mínimo. Antes, se recoge
+  sin hacer nada. Con los colores de siempre: el círculo en `--surface-2` y el arco en blanco.
+- **No estorba:** solo empieza si la lista estaba arriba al posar el dedo (al llegar arriba deslizando, no) y el dedo va
+  hacia abajo y claramente en vertical (a menos de ~27°). Lo demás es del navegador: desplazar, la fila de «Seguir viendo»
+  de lado, los toques y Atrás. Mientras se tira, los movimientos se cancelan, así que la lista no se desplaza. La WebView
+  no pinta su estirado de Android 12+ en las pantallas, que se desplazan solas con `overscroll-behavior: contain`
+  (comprobado en el emulador antes del cambio), así que no hay nada con lo que pelearse.
+- **Qué refresca:** en Inicio, los directos, los vídeos a medias y, sin cuenta, también «Populares ahora»
+  (`useGuestPopular` puede volver a pedirlos). Sin poder comprobar la cuenta, o con Inicio en error, lo mismo que «Reintentar». En el directorio, su lista.
+- **Las miniaturas, con una versión en la dirección** (`?v=`, `usePreviewVersion`). Twitch las renueva cada 5 min
+  (`max-age=300`), y su CDN no mira la consulta, así que la versión hace que el navegador la pida otra vez sin coste para
+  él. Solo cambia con una carga nueva de la lista que llega con la lista a la vista: tirar la renueva siempre, y lo
+  automático, a partir de los 5 min. Sin carga nueva no cambia (sin red, la miniatura nueva tampoco llegaría, y la de
+  antes se quedaría en blanco), tampoco al volver a la lista: las pantallas ya piden su lista al volver a verse, y se
+  renueva con esa carga si ya tocaba. Ni con la lista debajo: en Android, Inicio y el directorio siguen montados debajo de
+  un canal, y sus miniaturas se volverían a descargar con datos móviles mientras se ve el directo. Sin cuenta, la carga
+  que cuenta es la de «Populares ahora», que es la que trae las miniaturas (la de Inicio solo lee los recientes y no
+  falla sin red). Es una para toda la página, así que un canal que sale en dos listas se baja una vez; una lista ya
+  montada adopta la que renovó otra pantalla con su siguiente carga, no al volver a verse.
+- **Sin cuenta, «Populares ahora» se refresca solo,** como los directos con cuenta (que los traen en su carga): cada 2 min
+  con Inicio a la vista y, en Android, al volver a Inicio (en la extensión, Inicio se monta de nuevo y ya los pide). Hasta
+  ahora eran los de cuando se abrió la app o la pestaña, y sin esa carga sus miniaturas no se renovarían solas.
+- **La extensión, sin gesto ni botón:** con ratón no hay gesto de tirar, y a mano le basta F5, que carga la página y con
+  ella una versión nueva. Lo automático, como en Android, por paridad (D24, D50). La TV no cambia (D50).
+- **Lo que cuesta:** al abrir la app o tras F5, las miniaturas se piden otra vez, aunque el navegador tuviera una de hace
+  menos de 5 min. Lo guardado de Inicio sigue saliendo en la primera imagen, porque no cambia. Mientras llega la nueva,
+  Chrome sigue pintando la de antes (comprobado en el emulador con 3 s de latencia).
+
+Descartado:
+- **Una versión por pantalla:** Inicio de la extensión se vuelve a montar al volver de un canal, y las bajaría todas cada vez.
+- **Guardar la versión para aprovechar la caché al abrir:** el navegador solo la tendría unos minutos (los 300 s menos los que
+  ya llevaba en el CDN), y en Android la página casi nunca se vuelve a cargar: sigue viva al volver a la app.
+- **El gesto también en la búsqueda y en la cuenta:** no tienen una lista que se quede vieja.
+
+<a id="d57"></a>**D57. «Seguir viendo», sincronizado entre dispositivos sin servidor propio (28 nov).** El usuario pidió
+seguir en el teléfono lo que empieza en el navegador, y al revés. Hasta ahora todo se guardaba en cada dispositivo.
+- **Qué se sincroniza:** lo que Inicio llama «Seguir viendo», que son los canales recientes y por dónde va cada VOD.
+  Las preferencias, el volumen, la calidad y los minutos por canal (el orden «Recomendado») siguen siendo de cada
+  dispositivo.
+- **Por dónde:** relays públicos de Nostr, que son servidores WebSocket que guardan y devuelven mensajes firmados
+  («eventos»). Cada dispositivo publica su estado entero en un evento reemplazable (`kind 30078`, NIP-78), cifrado de
+  extremo a extremo. GoodTTV sigue sin servidores propios.
+- **Emparejar:** un dispositivo activa la sincronización y crea un código de 25 letras (120 bits al azar y una letra de
+  comprobación). Los demás se unen escribiéndolo. Del código salen, por HKDF, la clave que firma en los relays (su clave
+  pública es la dirección del grupo) y la clave AES-256-GCM que cifra. Quien tiene el código lee y escribe, y los relays
+  solo ven la dirección IP, la clave pública, el tamaño y las horas. No depende de la cuenta de Twitch, así que vale
+  también sin ella. Viene desactivada.
+- **Cada dispositivo, en su dirección:** la etiqueta `d` de su evento es un identificador al azar, sin nada que diga de
+  qué app es. Nadie sustituye el evento de otro, así que dos que publican a la vez no se pisan, y la fecha de cada
+  evento solo depende del reloj de quien lo publica.
+- **Juntar:** quien lee junta los eventos de todos con lo suyo. De cada canal y de cada vídeo gana la versión más
+  reciente (con la misma fecha, decide el texto), y después se aplican los topes de siempre, 20 canales y 100 vídeos.
+  Es conmutativo e idempotente, así que todos acaban con lo mismo en cualquier orden. Como cada uno guarda y publica su
+  estado entero, que un relay pierda un evento no pierde nada. No hay borrados porque hoy no se puede quitar un reciente
+  ni un vídeo a medias.
+- **Cuándo:** por rondas. Una ronda pregunta a los relays, junta, y publica si este dispositivo tiene algo que no esté
+  ya en ellos. Hay una al abrir, al volver a verse la página y cada 5 min a la vista. Además, con la página a la vista
+  la conexión con la que la ronda lee de cada relay se queda abierta como suscripción, que avisa en cuanto otro
+  dispositivo publica y lanza una ronda: lo del otro llega en un par de segundos. Al ser la misma conexión, no hay
+  hueco entre lo leído y lo que llega después, ni depende de ningún reloj. Un aviso solo cuenta si es más reciente que
+  lo último conocido de esa dirección: ni el eco de lo que publica uno mismo ni un relay que repita eventos viejos
+  provocan rondas. La ronda que lanza un aviso espera al relay que avisó, y a los demás, lo de siempre. El usuario lo probó el 28 de noviembre solo con las rondas y tuvo que pedir el
+  cambio a mano, con los dos dispositivos delante. Oculta la página, las suscripciones se cierran.
+  Lo que cambia aquí sale enseguida si es abrir un canal o pausar, saltar en pausa, ocultar o dejar un vídeo, y una vez
+  por minuto mientras un vídeo suena. Al abrir un VOD se espera hasta 1,5 s a la ronda en curso, para reanudar donde se
+  dejó en el otro dispositivo, y la posición con la que arranca no se guarda como progreso hasta que el vídeo avanza:
+  abrirlo sin verlo no pisa lo del otro. Un relay lento no retrasa la ronda: desde que contesta el primero, los demás
+  tienen 0,6 s. Al unirse se espera a todos, porque lo publicado puede estar solo en el más lento.
+- **El canal que suena se renueva en los recientes cada 5 min,** para que «Seguir viendo» vaya por lo último que se ha
+  visto y no por lo último que se abrió. Es lo que encuentra arriba el otro dispositivo.
+- **Lo que llega se comprueba:** la firma y el autor de cada evento, que se descifre, y la forma de cada entrada
+  (`VodProgressSchema` y `RecentChannelSchema`). Lo fechado más de 10 min por delante se deja pasar hasta que la hora lo
+  alcanza, porque un reloj adelantado ganaría durante horas.
+- **Dejarlo:** olvida el código en ese dispositivo y pide a los relays que borren su evento (NIP-09). Lo guardado en el
+  dispositivo se queda. Además, cada evento caduca solo a los 90 días si nadie lo renueva (NIP-40). No se puede revocar
+  un código: si lo ha visto alguien más, se deja de sincronizar en todos y se activa otra vez, con uno nuevo.
+- **Firefox** pide permiso a la persona al activarla (`data_collection_permissions.optional: browsingActivity`), como
+  D30 con lo que va a Twitch, y la extensión lo retira al dejarla. La persona puede quitarlo cuando quiera en
+  `about:addons`, así que se comprueba antes de cada ronda y otra vez antes de publicar: sin él no sale nada, y Ajustes
+  lo dice.
+
+Los relays son `nos.lol`, `relay.primal.net`, `offchain.pub`, `nostr.mom` y `relay.nostr.net`, de cuatro operadores.
+El 28 de noviembre aceptaron y devolvieron eventos de una clave recién creada, de 15 y de 60 KB, y una ráfaga de diez
+sustituciones a una cada 4 s. Todos corren `strfry`, que guarda en disco y rechaza fechas más de 15 min por delante.
+
+Descartado:
+- **Guardarlo en la cuenta de Twitch:** Helix no tiene ningún dato privado que un cliente de terceros pueda escribir.
+- **`chrome.storage.sync`:** no llega a la APK, y Helium no sincroniza.
+- **Un servidor propio que reconozca la cuenta de Twitch:** evitaría emparejar, pero el token (que puede escribir en el
+  chat) iría al servidor, o este vería en claro qué ve cada persona con una app que incumple las condiciones de Twitch
+  (D11). Tampoco valdría sin cuenta.
+- **Un almacén propio de datos cifrados** (un Worker con GET y PUT): sencillo y fiable, pero el autor tendría que
+  operar un servicio público para siempre, con su abuso y su exposición, y dejaría de ser cierto que GoodTTV no tiene
+  servidores. Si un día los relays dejan de servir, es la alternativa: solo cambia `relays.ts`.
+- **Directo entre los dispositivos:** los dos tendrían que estar encendidos a la vez, y el caso es cerrar uno y abrir el
+  otro.
+- **Un solo evento para todo el grupo:** dos dispositivos que publican en el mismo segundo se pisan, y uno con el reloj
+  adelantado arrastra la fecha de todos.
+- **Una etiqueta `d` fija** (`goodttv/1`): cualquiera podría pedir a un relay la lista de quienes usan GoodTTV, con sus
+  horas.
+- **Un QR en la extensión:** la APK no lee QR. Queda apuntado con un enlace `goodttv://` (SINC-2).
+- **Publicar al cerrar la pestaña desde el fondo de la extensión:** el fondo tendría que firmar y hablar con los relays,
+  y hoy apenas hace nada. Al cerrar sin pausar se pierde como mucho el último minuto de un VOD.
+
+Límites que se aceptan: depende de relays gratuitos de terceros, con una lista fija que solo cambia con una versión
+nueva. «Gana el más reciente» usa el reloj de cada dispositivo. Una pestaña con un VOD en pausa que se queda abierta
+sigue, al reanudar, desde donde estaba ella, y pisa lo avanzado en otro dispositivo (SINC-3). La posición dentro de un
+directo retrocedido no se sincroniza, porque no se guarda (SINC-1): en el otro dispositivo el canal empieza en el
+directo.
+
+Revisado por tres revisores (Claude, Codex y Antigravity), el diseño antes de implementar y el código después. Del
+diseño salen la dirección por dispositivo, la etiqueta opaca, comprobar las firmas, publicar al pausar y la caducidad.
+Del código, leer siempre al volver a la página, el permiso de Firefox antes de cada ronda, no esperar al relay más
+lento, no guardar la posición de arranque y que lo local que no se sincroniza no se pierda.
 
 ## 4. Revisión temprana
 

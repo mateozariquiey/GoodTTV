@@ -7,6 +7,7 @@ import type {
   ChatSendResult,
   ReplayMessage,
 } from "./chat"
+import type { SyncJoinResult, SyncStatus } from "./sync"
 import type { LiveArchive, ReplayInput, Storyboard, VideoDetail, VideoList } from "./vods"
 
 export const ClientIdSchema = z
@@ -253,6 +254,20 @@ export interface AppApi {
   readonly recents: {
     readonly add: (channel: RecentChannel) => Promise<readonly RecentChannel[]>
     readonly list: () => Promise<readonly RecentChannel[]>
+  }
+  // La sincronización de «Seguir viendo» con los otros dispositivos de la persona (D57): solo la extensión y Android.
+  readonly sync?: {
+    // Lo guardado aquí ha cambiado: se publica enseguida (urgent) o al ritmo de la reproducción.
+    readonly changed: (urgent: boolean) => void
+    readonly disable: () => Promise<SyncStatus>
+    readonly enable: () => Promise<SyncStatus>
+    readonly join: (code: string) => Promise<SyncJoinResult>
+    readonly now: () => Promise<SyncStatus>
+    // Ha cambiado lo guardado aquí con lo de otro dispositivo («datos») o el estado de la sincronización («estado»).
+    readonly onChange: (listener: (change: "datos" | "estado") => void) => () => void
+    // Cuando acaba la ronda en curso, o tras un plazo corto: antes de decidir dónde reanudar un VOD.
+    readonly settled: () => Promise<void>
+    readonly status: () => Promise<SyncStatus>
   }
   // Los VOD (VOD-1): solo la extensión y Android (D24). playback: la lista maestra para el reproductor.
   readonly vods?: {

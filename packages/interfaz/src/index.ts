@@ -95,6 +95,8 @@ export { useChatEmotes } from "./player/useChatEmotes"
 export { type PlayerPhase, type PlayerState, useHlsPlayer } from "./player/useHlsPlayer"
 export { useReplayChat } from "./player/useReplayChat"
 export { chooseVolume, chosenVolume, type Volume } from "./player/volume"
+export { usePreviewVersion } from "./preview-version"
+export { useResumedNotice } from "./resumed-notice"
 export {
   type CommonRoute,
   commonRouteHash,
@@ -103,6 +105,17 @@ export {
   routeParts,
   useHash,
 } from "./routes"
+export {
+  type SyncControls,
+  syncCodeHint,
+  syncedAtText,
+  syncIntro,
+  syncJoinFailure,
+  syncPrivacy,
+  useSync,
+  useSyncedVersion,
+  useSyncSettled,
+} from "./sync"
 export {
   prefetchedVodMaster,
   prefetchVod,
@@ -128,6 +141,7 @@ export {
   saveVodProgress,
   unfinishedVods,
   vodProgress,
+  vodProgressStore,
   vodTileProgress,
 } from "./vod-progress"
 export {

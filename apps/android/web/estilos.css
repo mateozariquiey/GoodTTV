@@ -287,6 +287,49 @@ img {
   font-size: 12px;
 }
 
+/* Tirar para refrescar (Refrescar.tsx): el círculo de Android sale de debajo de la barra y baja con el dedo, por encima
+ * del contenido, que no se mueve. Va en una franja sin alto pegada bajo la barra, así que sigue en su sitio si se desplaza
+ * la lista mientras carga. */
+.refresco {
+  position: sticky;
+  top: 56px;
+  z-index: 1;
+  height: 0;
+  pointer-events: none;
+}
+
+.refresco__circulo {
+  position: absolute;
+  top: -48px;
+  left: calc(50% - 20px);
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.6);
+}
+
+.refresco__circulo--suelto {
+  transition:
+    transform 200ms ease-out,
+    opacity 200ms ease-out;
+}
+
+.refresco__circulo svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--white);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+
+.refresco__circulo--cargando svg {
+  animation: girar 0.9s linear infinite;
+}
+
 /* Inicio. */
 .inicio__cuerpo {
   padding-bottom: 16px;
@@ -1129,18 +1172,26 @@ a.categoria:active {
   left: 50%;
   z-index: 1;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 4px 10px;
+  gap: 2px;
   width: max-content;
-  max-width: calc(100% - 24px);
-  padding: 6px 6px 6px 12px;
+  max-width: calc(100% - 16px);
+  padding: 6px 2px 6px 12px;
   border-radius: var(--radius);
   background: rgb(12 12 14 / 0.88);
   color: #fff;
   font-size: 13px;
   transform: translateX(-50%);
+}
+
+/* El texto y «Volver al principio» pasan a dos líneas si no caben. La X se queda siempre a la derecha. */
+.reanudado__texto {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  min-width: 0;
 }
 
 .reanudado__principio {
@@ -1156,6 +1207,21 @@ a.categoria:active {
 
 .reanudado__principio:active {
   border-color: var(--white);
+}
+
+.reanudado__cerrar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 32px;
+  border-radius: 6px;
+  font-size: 16px;
+}
+
+.reanudado__cerrar:active {
+  background: rgb(255 255 255 / 0.14);
 }
 
 .controles__hueco {
@@ -1813,6 +1879,42 @@ a.categoria:active {
   font-weight: 700;
   letter-spacing: 0.12em;
   text-align: center;
+}
+
+/* La sincronización (D57): el código, en letra de ancho fijo para leerlo y escribirlo letra a letra. */
+.sincro__unirse {
+  display: grid;
+  gap: 8px;
+}
+
+.sincro__codigo {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 16px;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.sincro__codigo--campo {
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  outline: none;
+  text-transform: uppercase;
+  user-select: auto;
+}
+
+.sincro__codigo--campo::placeholder {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.sincro__codigo--campo:focus {
+  border-color: var(--white);
 }
 
 .segmentos {

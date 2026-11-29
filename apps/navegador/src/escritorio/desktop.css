@@ -1823,6 +1823,41 @@ kbd {
   gap: 8px;
 }
 
+/* La sincronización (D57): su explicación, antes de los botones, y el código, en letra de ancho fijo para leerlo y
+ * escribirlo letra a letra. */
+.setting__hint--lead {
+  margin: 8px 0 10px;
+}
+
+.sync-code {
+  align-self: center;
+  font-family: ui-monospace, "DejaVu Sans Mono", monospace;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  user-select: all;
+}
+
+.sync-code--input {
+  width: 31ch;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--surface-2);
+  border: 1px solid #44444e;
+  border-radius: var(--radius);
+  text-transform: uppercase;
+  user-select: auto;
+}
+
+.sync-code--input::placeholder {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.sync-code--input:focus {
+  outline: none;
+  border-color: var(--white);
+}
+
 .link-code__actions {
   display: flex;
   gap: 8px;
@@ -2365,6 +2400,31 @@ kbd {
 }
 
 .resumed__restart svg {
+  width: 16px;
+  height: 16px;
+}
+
+.resumed__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.resumed__close:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.resumed__close svg {
   width: 16px;
   height: 16px;
 }

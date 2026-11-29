@@ -15,7 +15,14 @@ const UUID = "7d1c4c2e-5b1a-4a0e-9a7e-3f0c1b2a9e11"
 const UNPACKED = join(homedir(), ".cache/firefox-release/firefox/firefox")
 const defaultFirefox = () => (existsSync(UNPACKED) ? UNPACKED : "/usr/bin/firefox")
 
-export const launchFirefox = async ({ extension, firefox = defaultFirefox(), wayland }) => {
+// display: en vez de sin ventana, en esa pantalla X (un Xvfb), para darle clics de verdad con xdotool: lo que Firefox solo
+// deja hacer dentro de un gesto de la persona (permissions.request) no se puede simular en la página.
+export const launchFirefox = async ({
+  display,
+  extension,
+  firefox = defaultFirefox(),
+  wayland,
+}) => {
   const profile = await mkdtemp(join(tmpdir(), "goodttv-humo-firefox-"))
   const prefs = {
     "browser.shell.checkDefaultBrowser": false,
@@ -24,6 +31,8 @@ export const launchFirefox = async ({ extension, firefox = defaultFirefox(), way
     // Las pruebas buscan los textos en español. HUMO_IDIOMA=en: un sistema en otro idioma, para un recorrido.
     "intl.accept_languages": process.env.HUMO_IDIOMA ?? "es",
     "extensions.webextensions.uuids": JSON.stringify({ [EXTENSION_ID]: UUID }),
+    // El permiso de datos que pide la sincronización (D57) se concede sin su ventana, que aquí nadie puede aceptar.
+    "extensions.webextOptionalPermissionPrompts": false,
     "media.autoplay.default": 0,
     "media.volume_scale": "0.0", // sin sonido, aunque la página crea que suena
     "toolkit.telemetry.reportingpolicy.firstRun": false,
@@ -36,11 +45,12 @@ export const launchFirefox = async ({ extension, firefox = defaultFirefox(), way
       .map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});`)
       .join("\n"),
   )
-  // --remote-allow-system-access: sin él, BiDi no deja evaluar código en las páginas de una extensión.
+  // --remote-allow-system-access: sin él, BiDi no deja evaluar código en las páginas de una extensión. Desde Firefox 160
+  // (22 nov) hace falta además MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 («System access is required»).
   const { address, pid, stop } = await launch(
     firefox,
     [
-      ...(wayland === undefined ? ["--headless"] : []),
+      ...(wayland === undefined && display === undefined ? ["--headless"] : []),
       "--no-remote",
       "--profile",
       profile,
@@ -50,6 +60,10 @@ export const launchFirefox = async ({ extension, firefox = defaultFirefox(), way
     profile,
     /WebDriver BiDi listening on (ws:\/\/\S+)/,
     wayland,
+    {
+      MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1",
+      ...(display === undefined ? {} : { DISPLAY: display, MOZ_ENABLE_WAYLAND: "0" }),
+    },
   )
   try {
     const { close, command } = await connect(`${address}/session`)

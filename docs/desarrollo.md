@@ -263,10 +263,14 @@ bun run test:humo -- --canales canal1 --oculta 360 --como silenciado   # pestañ
   - `--oculta S --como sonando|silenciado|pausado`.
 - **Navegadores:**
   - **Chrome for Testing** se espera en `~/.cache/chrome-for-testing/chrome-linux64/chrome`; si
-    está en otro sitio, indícalo con `HUMO_CHROME`. Se controla por CDP, sin Playwright
+    está en otro sitio, indícalo con `HUMO_CHROME`. Para instalarlo, `npx @puppeteer/browsers install chrome@stable
+    --path <carpeta>` y mover su `chrome-linux64` a `~/.cache/chrome-for-testing/`. Se controla por CDP, sin Playwright
     (motivo en [verificacion.md](verificacion/hasta-0.2.0.md#extensión-de-navegador)).
-  - **Firefox** es el del sistema; otra ruta, con `HUMO_FIREFOX`. Se controla por WebDriver BiDi
-    con `--remote-allow-system-access`, que hace falta para leer las páginas de una extensión. Las
+  - **Firefox** es el descomprimido en `~/.cache/firefox-release/firefox/firefox` si existe y, si no, el del
+    sistema; otra ruta, con `HUMO_FIREFOX`. Para descomprimir uno, el `.tar.xz` de
+    `https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=es-ES` en `~/.cache/firefox-release/`.
+    Se controla por WebDriver BiDi con `--remote-allow-system-access` y, desde Firefox 160,
+    `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` (lo pone `firefox.mjs`), que hacen falta para leer las páginas de una extensión. Las
     pruebas también corren en Zen, que está en `mini-agentes`: `HUMO_FIREFOX=$(command -v zen-browser)` y
     `--navegador firefox`.
     En `mini-agentes`, el del sistema es el snap, que no ve el perfil temporal en `/tmp` y no llega a

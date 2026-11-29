@@ -96,7 +96,7 @@ export const Canal = ({
     details.profileImageUrl,
   )
   // A recientes al abrirlo, y otra vez cuando se completan sus datos.
-  useRecentChannel(details)
+  useRecentChannel(details, estado.fase === "reproduciendo" && !estado.pausado)
   // SEG-1: si sigues el canal. Al volver a la app (tras seguirlo en twitch.tv), se mira otra vez.
   const following = useFollowing(details.userId, signedIn)
 

@@ -30,6 +30,7 @@ import { readableUserColor, tokenizeFragments } from "./chat/tokenize"
 import { LocalStore, type TextStorage } from "./local-store"
 import { forgetHome, readSavedHome, saveHome } from "./page-home"
 import type { PublicSettings, SettingsSource } from "./settings"
+import { Sync, type SyncOptions, type SyncStores } from "./sync/motor"
 import type { TokenStore } from "./tokens"
 import { TwitchService } from "./twitch-service"
 
@@ -51,6 +52,12 @@ export type PageApiOptions = {
   // Buscar canales y ver uno por su nombre como invitada (canales.ts, de @goodttv/sin-anuncios): con la relevancia de
   // twitch.tv y sin cuenta.
   readonly channels: ChannelSource
+  // La sincronización con los otros dispositivos de la persona (D57): dónde se guarda su código (común a las pestañas de
+  // la extensión) y por dónde va cada VOD, que guarda la interfaz (vodProgressStore, de @goodttv/interfaz). Los
+  // recientes los pone LocalStore.
+  readonly sync?: Pick<SyncOptions, "allowed" | "settings"> & {
+    readonly vods: SyncStores["vods"]
+  }
 }
 
 // Los canales, de @goodttv/sin-anuncios (canales.ts).
@@ -156,6 +163,7 @@ export const createPageApi = ({
   localData,
   scopes,
   setWatching,
+  sync: syncOptions,
   tokens,
   version,
   vods,
@@ -183,6 +191,14 @@ export const createPageApi = ({
   })
   const local = new LocalStore(localData)
   const guest = guestCatalog(channels)
+  const sync =
+    syncOptions === undefined
+      ? undefined
+      : new Sync({
+          ...syncOptions,
+          stores: { recents: (remote) => local.mergeRecents(remote), vods: syncOptions.vods },
+        })
+  sync?.start()
 
   return {
     app: {
@@ -278,9 +294,28 @@ export const createPageApi = ({
       update: (patch) => local.updatePreferences(patch),
     },
     recents: {
-      add: (channel) => local.addRecent(channel),
+      // Lo abierto aquí sale ya hacia los otros dispositivos: es lo que se va a querer seguir viendo en ellos.
+      add: async (channel) => {
+        const recents = await local.addRecent(channel)
+        sync?.changed(true)
+        return recents
+      },
       list: () => local.recents(),
     },
+    ...(sync === undefined
+      ? {}
+      : {
+          sync: {
+            changed: (urgent) => sync.changed(urgent),
+            disable: () => sync.disable(),
+            enable: () => sync.enable(),
+            join: (code) => sync.join(code),
+            now: () => sync.now(),
+            onChange: (listener) => sync.onChange(listener),
+            settled: () => sync.settled(),
+            status: () => sync.status(),
+          },
+        }),
     vods: {
       archive: async (login) => (LOGIN.test(login.toLowerCase()) ? vods.archive(login) : null),
       comments: async ({ channelId, offset, videoId }): Promise<readonly ReplayMessage[]> => {

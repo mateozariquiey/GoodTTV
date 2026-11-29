@@ -551,6 +551,14 @@ export const useHlsPlayer = (
           player.config.liveMaxLatencyDuration = on ? Number.POSITIVE_INFINITY : maxLatency
           visit.owner.setRewound(on)
         }
+        // En pausa, la imagen se queda donde se pausó, el tiempo que sea. Si no, con cada lista nueva hls.js la movía al
+        // directo en cuanto se quedaba más de liveMaxLatencyDuration atrás (cada minuto, más o menos): la pausa seguía,
+        // pero la imagen y la barra ya eran las del directo. Al reanudar, el retraso de la pausa se conserva o se suelta
+        // como siempre (pausedFor, en catchup, abajo). Con lo que se ve fuera de la lista y sin datos, hls.js aún salta.
+        const holdsPause = canGoLive && mode !== "directo"
+        video.addEventListener("pause", () => {
+          if (holdsPause) player.config.liveMaxLatencyDuration = Number.POSITIVE_INFINITY
+        })
         visit.owner.seeker.current = (seconds, orStart) => {
           const details = player.latestLevelDetails
           const targetLatency = player.targetLatency
@@ -594,7 +602,9 @@ export const useHlsPlayer = (
           const extra = player.latency - target
           if (!Number.isFinite(extra)) return
           if (pausedFor > 0) {
-            if (pausedFor > 1 && extra > 1 && canGoLive && mode !== "directo") setBack(true)
+            if (pausedFor > 1 && extra > 1 && holdsPause) setBack(true)
+            // Una pausa sin retraso que conservar (de un instante, o tras «Ir al directo»): el tope de siempre.
+            else if (!back) player.config.liveMaxLatencyDuration = maxLatency
             pausedFor = 0
           }
           if (back) {

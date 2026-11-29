@@ -299,13 +299,15 @@ const run = async (name, launch) => {
     await browser.open("goodttv.html?sinred#/ajustes")
     await browser.evaluate(`(location.reload(), 0)`).catch(() => undefined)
     await sleep(1500)
+    // Los botones del grupo de la cuenta, el primero de Ajustes: el de la sincronización (D57) tiene los suyos.
+    const ACCOUNT_ACTIONS = ".settings-group:first-of-type .setting__actions .button"
     step(
       "sin red, Ajustes lo dice y ofrece «Reintentar» y «Cerrar sesión»",
       await waitFor(
-        `document.body.innerText.includes("No se pudo comprobar la cuenta") && document.querySelectorAll(".setting__actions .button").length === 2`,
+        `document.body.innerText.includes("No se pudo comprobar la cuenta") && document.querySelectorAll(${JSON.stringify(ACCOUNT_ACTIONS)}).length === 2`,
       ),
     )
-    await browser.click(".setting__actions .button:last-child")
+    await browser.click(`${ACCOUNT_ACTIONS}:last-child`)
     step(
       "«Cerrar sesión» deja sin cuenta y olvida lo guardado",
       await waitFor(

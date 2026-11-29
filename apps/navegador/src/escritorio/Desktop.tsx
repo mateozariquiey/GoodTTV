@@ -11,6 +11,7 @@ import {
   usePreferences,
   useRefreshOnReturnHome,
   useRefreshWhileVisible,
+  useSyncedVersion,
 } from "@goodttv/interfaz"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CategoriesView, CategoryView } from "./CategoriesView"
@@ -71,6 +72,11 @@ export const Desktop = () => {
   }, [reloadAccount, reloadPreferences])
   const atHome = route.view === "home"
   useRefreshOnReturnHome(atHome, refresh)
+  // Lo que llega de otro dispositivo (la sincronización, D57): «Seguir viendo», al día sin recargar.
+  const synced = useSyncedVersion()
+  useEffect(() => {
+    if (synced > 0) void refresh()
+  }, [refresh, synced])
 
   const data = resource.kind === "ready" ? resource.value : undefined
   // Tus seguidos, por espectadores o primero los que más ves (watch-time.ts), en la columna, en Inicio y para ↑ ↓.
@@ -249,6 +255,7 @@ export const Desktop = () => {
             onRetryAccount={account.reload}
             popular={popular}
             recents={recents}
+            synced={synced}
             resource={resource}
             signedIn={signedIn}
             sketch={sketch}

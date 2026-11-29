@@ -50,7 +50,9 @@ en ninguna versión.
 - **Después, solo en el emulador:** el selector de Inicio (D43, 5 nov), el directorio de categorías (D49, 18 nov) y, el
   19 de noviembre, [un recorrido entero](verificacion/0.6.0.md#la-auditoría-de-noviembre-limpieza-y-rendimiento-d51-d52) tras quitar el
   reproductor B y unir con la extensión la lógica del canal, los VOD, los emotes y la búsqueda. Desde ese día,
-  `bun run verify` comprueba los tipos de la página de Android, y esa lógica tiene pruebas unitarias.
+  `bun run verify` comprueba los tipos de la página de Android, y esa lógica tiene pruebas unitarias. Tirar para
+  refrescar (D56), el 28 de noviembre, con gestos de `adb`
+  ([diario](verificacion/0.7.0.md#tirar-para-refrescar-y-las-miniaturas-al-día-d56-28-nov)).
 - **Sin comprobar:** el uso con el dedo de lo nuevo, la pantalla apagada y desenchufado más de 10 min, la calle con datos
   de verdad, el fin real de una emisión y la potencia, que no se mide desde el 23 de octubre porque las medidas
   posteriores se hicieron con el teléfono enchufado.

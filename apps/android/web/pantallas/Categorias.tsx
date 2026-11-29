@@ -5,18 +5,21 @@ import {
   fromStream,
   t,
   tMensaje,
+  usePreviewVersion,
   useRefreshWhileVisible,
   useResource,
 } from "@goodttv/interfaz"
 import { type ReactNode, useCallback, useEffect } from "react"
 import { Barra } from "./comun"
 import { Lista } from "./Inicio"
+import { Refrescar } from "./Refrescar"
 import { routeHash } from "./rutas"
 
 // El directorio (D49), como en la extensión, para el dedo: las categorías con más espectadores ahora, en una lista con su
 // puesto, su carátula pequeña y sus cifras, y los directos de una, con las filas de Inicio. Se llega desde la barra de
 // Inicio. Las dos pantallas siguen montadas debajo de lo que se abre desde ellas (App.tsx), para volver donde se estaba:
-// mientras están debajo (hidden) no se refrescan, y al volver, sí.
+// mientras están debajo (hidden) no se refrescan, y al volver, sí. Tirar hacia abajo las refresca (Refrescar.tsx): con la
+// lista en error, lo mismo que «Reintentar».
 const REFRESH_MS = 60_000
 const HUECOS = 12
 
@@ -30,7 +33,12 @@ const useDirectorio = <Value,>(load: () => Promise<Value>, hidden: boolean) => {
   useEffect(() => {
     if (!hidden) void refresh()
   }, [hidden, refresh])
-  return { resource, retry }
+  // Tirar para refrescar: con la lista en error, lo mismo que «Reintentar».
+  const refrescar = useCallback(
+    () => (resource.kind === "error" ? retry() : refresh()),
+    [refresh, resource.kind, retry],
+  )
+  return { refrescar, resource, retry }
 }
 
 const Caratula = ({ category }: { readonly category: CategoryCard }) =>
@@ -51,10 +59,12 @@ const Cifras = ({ category }: { readonly category: CategoryCard }) => (
 )
 
 const Pantalla = ({
+  alRefrescar,
   children,
   hidden,
   titulo,
 }: {
+  readonly alRefrescar: () => Promise<unknown>
   readonly children: ReactNode
   readonly hidden: boolean
   readonly titulo: string
@@ -63,6 +73,7 @@ const Pantalla = ({
     <Barra>
       <h1 className="barra__titulo">{titulo}</h1>
     </Barra>
+    <Refrescar alRefrescar={alRefrescar} />
     {children}
   </div>
 )
@@ -84,9 +95,9 @@ const Fallo = ({
 
 export const Categorias = ({ hidden }: { readonly hidden: boolean }) => {
   const load = useCallback(() => window.api.catalog.categories(), [])
-  const { resource, retry } = useDirectorio(load, hidden)
+  const { refrescar, resource, retry } = useDirectorio(load, hidden)
   return (
-    <Pantalla hidden={hidden} titulo={t("Categorías")}>
+    <Pantalla alRefrescar={refrescar} hidden={hidden} titulo={t("Categorías")}>
       {resource.kind === "error" ? (
         <Fallo message={resource.message} onRetry={retry} />
       ) : resource.kind === "loading" ? (
@@ -134,10 +145,21 @@ export const Categoria = ({
   readonly slug: string
 }) => {
   const load = useCallback(() => window.api.catalog.category(slug), [slug])
-  const { resource, retry } = useDirectorio(load, hidden)
+  const { refrescar, resource, retry } = useDirectorio(load, hidden)
   const found = resource.kind === "ready" ? resource.value : null
+  const previews = usePreviewVersion(
+    !hidden,
+    resource.kind === "ready" ? resource.updatedAt : undefined,
+  )
   return (
-    <Pantalla hidden={hidden} titulo={found?.category.name ?? t("Categorías")}>
+    <Pantalla
+      alRefrescar={() => {
+        previews.renew()
+        return refrescar()
+      }}
+      hidden={hidden}
+      titulo={found?.category.name ?? t("Categorías")}
+    >
       {resource.kind === "error" ? (
         <Fallo message={resource.message} onRetry={retry} />
       ) : resource.kind === "loading" ? (
@@ -156,6 +178,7 @@ export const Categoria = ({
             <Lista
               channels={found.streams.map((stream) => sinCategoria(fromStream(stream)))}
               onOpen={onOpen}
+              version={previews.version}
             />
           )}
         </>

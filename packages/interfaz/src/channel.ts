@@ -66,9 +66,18 @@ export const toRecent = (channel: Channel): RecentChannel => ({
   watchedAt: Date.now(),
 })
 
-// Twitch preview URLs end in -{width}x{height}.jpg; ask for a sharper one for large previews.
-export const previewAt = (url: string | undefined, width: number, height: number) =>
-  url?.replace(/-\d+x\d+\.(jpg|png|webp)$/, `-${width}x${height}.$1`)
+// Twitch preview URLs end in -{width}x{height}.jpg; ask for a sharper one for large previews. Con una versión
+// (usePreviewVersion), la dirección cambia cuando toca renovar la miniatura, y el navegador la vuelve a pedir: el CDN
+// de Twitch no mira la consulta, así que da la de ahora sin más coste.
+export const previewAt = (
+  url: string | undefined,
+  width: number,
+  height: number,
+  version?: number,
+) => {
+  const sized = url?.replace(/-\d+x\d+\.(jpg|png|webp)$/, `-${width}x${height}.$1`)
+  return sized === undefined || version === undefined ? sized : `${sized}?v=${version.toString(36)}`
+}
 
 // Las fotos de perfil de Twitch acaban en -profile_image-300x300.png, y existen en estos tamaños. Se pide la menor que
 // cubre lo que ocupa en pantalla (cssPx por la densidad del aparato): una foto de la columna, de 32 px, pesa y ocupa

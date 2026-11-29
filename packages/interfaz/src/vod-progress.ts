@@ -1,4 +1,9 @@
-import type { VideoDetail } from "@goodttv/contratos"
+import {
+  type VideoDetail,
+  VOD_PROGRESS_LIMIT,
+  type VodProgress,
+  VodProgressSchema,
+} from "@goodttv/contratos"
 import { pageStorage, readStored, writeStored } from "./page-storage"
 
 // Por dónde va cada VOD (VOD-1; la extensión y Android): para reanudar donde se dejó y marcar en las listas lo visto.
@@ -6,7 +11,7 @@ import { pageStorage, readStored, writeStored } from "./page-storage"
 // comparten. Sin datos de la cuenta: solo vídeos públicos y posiciones.
 
 const KEY = "vods-vistos"
-const LIMIT = 100 // los más recientes; los demás se olvidan
+const LIMIT = VOD_PROGRESS_LIMIT // los más recientes; los demás se olvidan
 // Cerca del final (o pasado el 97 %) cuenta como visto: volver a abrirlo empieza desde el principio.
 const END_SLACK_S = 45
 const SEEN_RATIO = 0.97
@@ -15,17 +20,8 @@ export const RESUME_BACK_S = 5
 // Lo que no llega a esto no se guarda: abrirlo y cerrarlo no lo deja «a medias».
 const MIN_PROGRESS_S = 15
 
-export type VodProgress = {
-  readonly id: string
-  readonly at: number // s
-  readonly seconds: number // duración
-  readonly updatedAt: number // ms
-  readonly title: string
-  readonly login: string
-  readonly displayName: string
-  readonly thumbnail: string | null
-  readonly createdAt: string
-}
+// Con la forma y los límites de VodProgressSchema (@goodttv/contratos), que es como se sincroniza (D57).
+export type { VodProgress }
 
 type Store = Readonly<Record<string, VodProgress>>
 
@@ -123,3 +119,25 @@ export const unfinishedVods = (storage = pageStorage()): readonly VodProgress[] 
     .filter(valid)
     .filter((entry) => entry.at >= MIN_PROGRESS_S && !isSeen(entry))
     .sort((a, b) => b.updatedAt - a.updatedAt)
+
+// Para la sincronización con los otros dispositivos (D57; el motor está en @goodttv/servicios): todo lo guardado con
+// la forma que se sincroniza, y sustituirlo por lo que queda al juntarlo con lo de los demás. Lo de aquí que no tenga
+// esa forma (un campo más largo de lo previsto) no sale, pero se queda. Quien lo usa lee y escribe seguido, sin esperas
+// en medio, para no pisar una posición que se guarde mientras tanto.
+export const vodProgressStore = (storage = pageStorage()) => ({
+  read: (): readonly VodProgress[] =>
+    Object.values(read(storage)).flatMap((entry) => {
+      const parsed = VodProgressSchema.safeParse(entry)
+      return parsed.success ? [parsed.data] : []
+    }),
+  write: (list: readonly VodProgress[]): void => {
+    const next = new Map(list.map((entry) => [entry.id, entry]))
+    for (const entry of Object.values(read(storage))) {
+      if (!valid(entry) || VodProgressSchema.safeParse(entry).success) continue
+      // Lo de aquí que no sale: se queda, salvo que de fuera llegue ese mismo vídeo guardado más tarde.
+      const remote = next.get(entry.id)
+      if (remote === undefined || entry.updatedAt >= remote.updatedAt) next.set(entry.id, entry)
+    }
+    writeStored(KEY, JSON.stringify(Object.fromEntries(next)), storage)
+  },
+})

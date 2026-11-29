@@ -9,8 +9,10 @@ import {
   tMensaje,
   unfinishedVods,
   useGuestPopular,
+  usePreviewVersion,
+  useRefreshWhileVisible,
 } from "@goodttv/interfaz"
-import { useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { Avatar } from "./Avatar"
 import { RetryButton } from "./RetryButton"
 import { routeHash } from "./routes"
@@ -23,6 +25,7 @@ type HomeShow = "live" | "videos"
 let lastShow: HomeShow = "live"
 
 const GUEST_PLACEHOLDERS = 12 // la forma de «Populares ahora» sin cuenta, mientras llega
+const GUEST_REFRESH_MS = 120_000 // como los directos de Inicio (Desktop.tsx)
 
 const linkProps = (channel: Channel, onOpen: Open) => ({
   href: routeHash({ login: channel.login, view: "channel" }),
@@ -37,11 +40,13 @@ const Thumbnail = ({
   channel,
   large,
   onOpen,
+  version,
   withCategory,
 }: {
   readonly channel: Channel
   readonly large: boolean
   readonly onOpen: Open
+  readonly version: number
   readonly withCategory: boolean
 }) => (
   <a className="thumb" {...linkProps(channel, onOpen)}>
@@ -51,8 +56,8 @@ const Thumbnail = ({
         loading="lazy"
         src={
           large
-            ? previewAt(channel.thumbnailUrl, 880, 496)
-            : previewAt(channel.thumbnailUrl, 440, 248)
+            ? previewAt(channel.thumbnailUrl, 880, 496, version)
+            : previewAt(channel.thumbnailUrl, 440, 248, version)
         }
       />
       <span className="thumb__viewers">
@@ -93,16 +98,18 @@ const Placeholders = ({ count, poster }: { readonly count: number; readonly post
 
 // poster: el primero, el doble de ancho y de alto, para la primera pantalla sin cuenta. En los seguidos no: quitaría tres
 // canales a la vista en la lista que más se usa. withCategory: false en los directos de una categoría, que es la misma
-// en todos (CategoriesView).
+// en todos (CategoriesView). version: la de las miniaturas (usePreviewVersion), para que se vuelvan a pedir cuando toca.
 export const StreamGrid = ({
   channels,
   onOpen,
   poster,
+  version,
   withCategory = true,
 }: {
   readonly channels: readonly Channel[]
   readonly onOpen: Open
   readonly poster: boolean
+  readonly version: number
   readonly withCategory?: boolean
 }) => (
   <div className={poster ? "grid grid--poster" : "grid"}>
@@ -112,6 +119,7 @@ export const StreamGrid = ({
         key={channel.login}
         large={poster && index === 0}
         onOpen={onOpen}
+        version={version}
         withCategory={withCategory}
       />
     ))}
@@ -171,6 +179,7 @@ export const HomeView = ({
   resource,
   signedIn,
   sketch,
+  synced,
   unreachable,
 }: {
   readonly following: readonly Channel[]
@@ -182,12 +191,15 @@ export const HomeView = ({
   readonly resource: Resource<HomeData>
   readonly signedIn: boolean
   readonly sketch: HomeSketch | undefined // lo guardado es de hace rato: la forma de las listas, mientras llega lo de ahora
+  readonly synced: number // cambia al llegar algo de otro dispositivo (useSyncedVersion)
   readonly unreachable: string | undefined // no se pudo comprobar la cuenta: el motivo
 }) => {
-  // Los VOD a medias (VOD-1), para seguir donde se dejaron. Se leen al pintar Inicio, que se vuelve a montar al volver.
+  // Los VOD a medias (VOD-1), para seguir donde se dejaron. Se leen al pintar Inicio, que se vuelve a montar al volver, y
+  // al llegar algo de otro dispositivo (synced).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: synced no se usa dentro: dice cuándo volver a leer.
   const vods = useMemo(
     () => (window.api.vods === undefined ? [] : unfinishedVods().slice(0, 8)),
-    [],
+    [synced],
   )
   const [show, setShow] = useState(lastShow)
   const inVideos = show === "videos" && vods.length > 0
@@ -197,7 +209,20 @@ export const HomeView = ({
   }
   const liveCount =
     following.length > 0 ? <span className="page__count">{following.length}</span> : null
-  const guest = useGuestPopular(!signedIn && resource.kind === "ready" && unreachable === undefined)
+  const guestShown = !signedIn && resource.kind === "ready" && unreachable === undefined
+  const guest = useGuestPopular(guestShown)
+  // Sin cuenta, «Populares ahora» va al ritmo de los directos con cuenta (que los traen en su carga): se piden otra vez
+  // cada 2 min con Inicio a la vista. Al volver a Inicio ya se piden, porque se monta de nuevo.
+  const { refresh: refreshPopular } = guest
+  const refreshGuest = useCallback(() => {
+    if (guestShown) void refreshPopular()
+  }, [guestShown, refreshPopular])
+  useRefreshWhileVisible(refreshGuest, GUEST_REFRESH_MS)
+  // Inicio se monta al verse: sus miniaturas (las de la lista o, sin cuenta, las de los populares de invitado) se
+  // renuevan con los refrescos automáticos, como mucho cada 5 min. A mano, F5, que carga la página y con ella una
+  // versión nueva.
+  const listed = resource.kind === "ready" ? resource.updatedAt : undefined
+  const { version } = usePreviewVersion(true, signedIn ? listed : guest.updatedAt)
   // Sin poder comprobar la cuenta no se pide nada a Twitch: lo que se ve, si hay algo, es lo de la última vez.
   const notice =
     unreachable === undefined ? null : (
@@ -273,7 +298,7 @@ export const HomeView = ({
             ) : following.length === 0 ? (
               <p className="page__note">{t("Ninguno de tus seguidos está en directo ahora.")}</p>
             ) : (
-              <StreamGrid channels={following} onOpen={onOpen} poster={false} />
+              <StreamGrid channels={following} onOpen={onOpen} poster={false} version={version} />
             )
           ) : (
             <div className="welcome">
@@ -305,6 +330,7 @@ export const HomeView = ({
                 channels={signedIn ? popular : guest.channels}
                 onOpen={onOpen}
                 poster={!signedIn}
+                version={version}
               />
             </>
           ) : (sketch?.popular ?? 0) > 0 || guest.loading ? (

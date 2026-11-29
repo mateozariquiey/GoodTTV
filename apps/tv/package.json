@@ -1,6 +1,6 @@
 {
   "name": "goodttv",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Twitch client for the TV, driven with a remote: streams, who you follow and chat with 7TV, BTTV and FFZ emotes",
   "author": {
     "name": "Mateo Zariquiey",

@@ -132,6 +132,7 @@ export const EN = {
   "No se pudo cargar Inicio ({error}).": "Couldn't load Home ({error}).",
   "Cargando…": "Loading…",
   Cargando: "Loading",
+  "Actualizando…": "Refreshing…",
   "En directo de tus seguidos": "Live from who you follow",
   "Ninguno de tus seguidos está en directo ahora.": "Nobody you follow is live right now.",
   "Twitch sin anuncios": "Twitch without ads",
@@ -237,8 +238,9 @@ export const EN = {
   "No se pudo cargar el vídeo.": "Couldn't load the video.",
   "Este vídeo es solo para suscriptores.": "This video is for subscribers only.",
   "No se pudo reproducir el vídeo.": "Couldn't play the video.",
-  "Sigues donde lo dejaste ({clock}).": "Picking up where you left off ({clock}).",
-  "Desde el principio": "From the start",
+  "Sigues donde lo dejaste ({clock}).": "Resumed where you left off ({clock}).",
+  "Volver al principio": "Start over",
+  Cerrar: "Close",
   Velocidad: "Speed",
   "con {overlays}": "with {overlays}",
   "Avanzar {n} s": "Forward {n} s",
@@ -387,4 +389,39 @@ export const EN = {
   "Solo lectura · a la par de la imagen (−{delay} s)":
     "Read only · in step with the picture (−{delay} s)",
   "Solo lectura": "Read only",
+  // La sincronización entre dispositivos (D57).
+  Sincronización: "Sync",
+  "Sigue en otro dispositivo con GoodTTV lo que ves en este: «Seguir viendo» y por dónde va cada vídeo.":
+    "Pick up on another device with GoodTTV what you watch on this one: “Continue watching” and where you left each video.",
+  "Va cifrado de extremo a extremo por relays públicos de Nostr: GoodTTV no tiene servidores. Los relays no pueden leer qué ves, pero sí ven la dirección IP de cada dispositivo y cuándo sincroniza. Al dejar de sincronizar se pide a los relays que borren lo de este dispositivo, y lo guardado aquí se queda.":
+    "It is end-to-end encrypted and goes through public Nostr relays: GoodTTV has no servers. The relays can't read what you watch, but they do see each device's IP address and when it syncs. Turning sync off asks the relays to delete this device's data, and what is saved here stays.",
+  "Escríbelo en GoodTTV en el otro dispositivo, en «Ya está activada en otro». Quien tenga el código puede leer lo sincronizado: si lo ha visto alguien más, deja de sincronizar en todos tus dispositivos y actívala otra vez, con un código nuevo.":
+    "Type it into GoodTTV on the other device, under “Already on in another one”. Anyone with the code can read what is synced: if someone else has seen it, turn sync off on all your devices and turn it on again, with a new code.",
+  "Empezar en este dispositivo": "Start on this device",
+  Activar: "Turn on",
+  "Ya está activada en otro": "Already on in another one",
+  "Su código": "Its code",
+  Unirse: "Join",
+  "Activada.": "On.",
+  "Aún no se ha sincronizado.": "Not synced yet.",
+  "Última sincronización: {hora}.": "Last synced: {hora}.",
+  "Sincronizar ahora": "Sync now",
+  "Dejar de sincronizar": "Turn off sync",
+  "Código para tus otros dispositivos": "Code for your other devices",
+  "Ver el código": "Show the code",
+  Copiar: "Copy",
+  "Eso no es un código de sincronización: son 25 letras y números.":
+    "That isn't a sync code: it has 25 letters and digits.",
+  "No hay nada con ese código. Revísalo, y abre GoodTTV en el dispositivo que lo creó, para que publique lo suyo.":
+    "There is nothing under that code. Check it, and open GoodTTV on the device that created it, so it publishes its data.",
+  "Sin ese permiso, Firefox no deja sincronizar.":
+    "Without that permission, Firefox won't allow syncing.",
+  "No se pudo conectar con ningún relay. Inténtalo otra vez.":
+    "Couldn't connect to any relay. Try again.",
+  "No se pudo conectar con ningún relay. Se volverá a intentar sola.":
+    "Couldn't connect to any relay. It will retry on its own.",
+  "Ningún relay ha aceptado lo de este dispositivo. Se volverá a intentar sola.":
+    "No relay accepted this device's data. It will retry on its own.",
+  "Falta el permiso del navegador para sincronizar. Pulsa «Sincronizar ahora» para darlo.":
+    "The browser's permission to sync is missing. Press “Sync now” to grant it.",
 } as const

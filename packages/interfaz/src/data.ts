@@ -54,9 +54,10 @@ export const useResource = <Value>(load: (() => Promise<Value>) | undefined) => 
       }
     }
   }, [load])
+  // Devuelve la carga, para quien espera a que termine (tirar para refrescar, en Android).
   const retry = useCallback(() => {
     setResource({ kind: "loading" })
-    void run()
+    return run()
   }, [run])
   useEffect(() => {
     void run()
@@ -145,34 +146,54 @@ export type HomeData = {
 }
 
 // Sin cuenta, los directos más vistos, para que la primera pantalla ya deje ver algo. Va aparte de loadHome, para que la
-// bienvenida no los espere; si fallan, solo se queda la bienvenida.
+// bienvenida no los espere; si fallan, solo se queda la bienvenida. refresh los vuelve a pedir (tirar para refrescar, en
+// Android), sin quitar los de antes mientras llegan ni si fallan. updatedAt: cuándo llegaron los que hay (para la
+// versión de sus miniaturas, usePreviewVersion).
 export const useGuestPopular = (
   enabled: boolean,
-): { readonly channels: readonly Channel[]; readonly loading: boolean } => {
+): {
+  readonly channels: readonly Channel[]
+  readonly loading: boolean
+  readonly refresh: () => Promise<void>
+  readonly updatedAt: number | undefined
+} => {
   // Al cambiar de idioma en los ajustes, los de ese idioma (la raíz se vuelve a pintar con useIdioma).
   const language = idiomaDelCatalogo()
   const [channels, setChannels] = useState<readonly Channel[]>([])
   const [loading, setLoading] = useState(enabled)
+  const [updatedAt, setUpdatedAt] = useState<number>()
+  // Vale la respuesta de la última petición: una anterior que llega tarde (de otro idioma) no la pisa.
+  const latest = useRef(0)
+  const refresh = useCallback(async () => {
+    latest.current += 1
+    const current = latest.current
+    try {
+      const streams = await window.api.catalog.popular(language)
+      if (current === latest.current) {
+        setChannels(streams.map(fromStream))
+        setUpdatedAt(Date.now())
+      }
+    } catch {
+      // Se quedan los de antes.
+    } finally {
+      if (current === latest.current) setLoading(false)
+    }
+  }, [language])
   useEffect(() => {
     if (!enabled) return undefined
-    let current = true
     setLoading(true)
-    void window.api.catalog
-      .popular(language)
-      .then(
-        (streams) => {
-          if (current) setChannels(streams.map(fromStream))
-        },
-        () => undefined,
-      )
-      .finally(() => {
-        if (current) setLoading(false)
-      })
+    void refresh()
     return () => {
-      current = false
+      latest.current += 1
+      setUpdatedAt(undefined) // los que lleguen después son otra carga
     }
-  }, [enabled, language])
-  return { channels: enabled ? channels : [], loading: enabled && loading }
+  }, [enabled, refresh])
+  return {
+    channels: enabled ? channels : [],
+    loading: enabled && loading,
+    refresh,
+    updatedAt: enabled ? updatedAt : undefined,
+  }
 }
 
 export const loadHome = async (signedIn: boolean): Promise<HomeData> => {
