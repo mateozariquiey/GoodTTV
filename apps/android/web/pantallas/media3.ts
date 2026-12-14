@@ -1,10 +1,11 @@
 import type { LatencyMode, VideoDetail } from "@goodttv/contratos"
 import {
   addWatchMinute,
+  crossesVodThreshold,
+  MIN_PROGRESS_S,
   resumeAt,
   saveVodProgress,
   vodPlayback,
-  vodProgress,
 } from "@goodttv/interfaz"
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { android } from "../api"
@@ -299,7 +300,7 @@ export type EstadoVod = {
   readonly sonando: string | null // la que suena
 }
 
-type EventoVod = EstadoVod & { readonly vod?: string }
+type EventoVod = EstadoVod & { readonly vod?: string; readonly saltoManual?: boolean }
 
 const CARGANDO_VOD: EstadoVod = {
   bufer: 0,
@@ -338,52 +339,72 @@ export const rutaDelVod = (id: string): string =>
     : routeHash({ id, view: "vod" })
 
 // Por dónde va el VOD que se sigue (vod-progress.ts), también si está en la esquina o en el PiP: cada 5 s de avance, al
-// pausar y al saltar. Una sola escucha para toda la página; seguirVod dice qué vídeo es (null: ninguno, como al
-// retroceder un directo, que no cuenta como vídeo a medias).
+// pausar y al saltar. La escucha y la ficha duran mientras se ve ese vídeo, aunque se cierre su pantalla.
 const GUARDAR_S = 5
-let seguido: { readonly video: VideoDetail; guardado: number; pausado: boolean } | null = null
-export const seguirVod = (video: VideoDetail | null): void => {
-  if (video?.id === seguido?.video.id && video !== null && seguido !== null) return
+let seguido: {
+  id: string
+  guardar: boolean
+  video: VideoDetail | null
+  guardado: number
+  esperarMinimo: boolean
+  pausado: boolean
+} | null = null
+
+export const seguirVod = (id: string, guardar: boolean): void => {
+  if (seguido?.id === id && seguido.guardar === guardar) return
   // Al dejar un vídeo, lo último guardado sale ya hacia los otros dispositivos.
-  if (seguido !== null) window.api.sync?.changed(true)
-  seguido = video === null ? null : { guardado: Number.NaN, pausado: false, video }
+  if (seguido?.guardar) window.api.sync?.changed(true)
+  const video = seguido?.id === id ? seguido.video : null
+  seguido = { id, guardar, guardado: Number.NaN, esperarMinimo: true, pausado: false, video }
 }
+
+export const recibirFichaVod = (video: VideoDetail): void => {
+  if (seguido?.id === video.id) seguido.video = video
+}
+
 addEventListener("goodttv-reproductor", (event) => {
   const detalle = (event as CustomEvent<EventoVod>).detail
-  if (seguido === null || detalle.vod !== seguido.video.id || detalle.fase !== "reproduciendo")
-    return
+  if (!seguido?.guardar || detalle.vod !== seguido.id || detalle.fase !== "reproduciendo") return
+  // El aviso del salto ya trae la posición exacta de Media3. Conservarla incluso
+  // si la persona cierra la esquina antes de recibir la primera imagen.
+  const salto = detalle.saltoManual === true
+  const inicio = Number.isNaN(seguido.guardado)
   const pausa = detalle.pausado && !seguido.pausado
   seguido.pausado = detalle.pausado
-  // La posición con la que arranca no es un avance: abrirlo sin verlo no la guarda como lo último (con la
-  // sincronización, D57, pisaría lo avanzado en otro dispositivo).
-  if (Number.isNaN(seguido.guardado)) {
+  // Una pausa durante la carga cuenta ahora. Al llegar la imagen ya puede haber un
+  // avance más reciente en otro dispositivo (D57).
+  if (detalle.esperando && !salto && (!pausa || inicio)) return
+  // Una apertura breve no debe quitar la marca de visto, ni siquiera si la
+  // ficha llega entre el primer guardado periódico y la pausa.
+  const alcanzaMinimo = seguido.esperarMinimo && detalle.posicion >= MIN_PROGRESS_S
+  if (salto || alcanzaMinimo) seguido.esperarMinimo = false
+  // También se pueden recibir correcciones al terminar la carga en pausa.
+  const intervalo = detalle.pausado ? 1 : GUARDAR_S
+  const avance = Math.abs(detalle.posicion - seguido.guardado) >= intervalo
+  const cambiaLista =
+    pausa && crossesVodThreshold(seguido.guardado, detalle.posicion, detalle.duracion)
+  if (salto || inicio || alcanzaMinimo || avance || cambiaLista) {
     seguido.guardado = detalle.posicion
-    return
-  }
-  if (pausa || !(Math.abs(detalle.posicion - seguido.guardado) < GUARDAR_S)) {
-    seguido.guardado = detalle.posicion
-    saveVodProgress(seguido.video, detalle.posicion)
-    // A los otros dispositivos (la sincronización, D57): en pausa (al pausar, o al moverse por el vídeo pausado),
-    // enseguida, que es cuando se va a seguir en otro; mientras suena, a su ritmo.
+    // El primer aviso solo da la referencia para medir el avance.
+    if ((inicio && !salto) || seguido.esperarMinimo) return
+    saveVodProgress(seguido.video ?? seguido.id, detalle.posicion, detalle.duracion)
     window.api.sync?.changed(detalle.pausado)
+  } else if (pausa && !seguido.esperarMinimo) {
+    // Si acabamos de guardar el salto, adelantar su envío sin cambiar la fecha.
+    window.api.sync?.changed(true)
   }
 })
 
 // Los minutos que suena cada canal, en directo o en sus VOD (watch-time.ts, para ordenar tus seguidos por los que más
 // ves), también en la esquina, en el PiP o con la pantalla apagada: una escucha para toda la página, como la de arriba.
 // Cuenta un minuto si al cumplirse sigue sonando (con un evento de hace menos de unos segundos: si la app cierra el
-// vídeo, ya no llegan). vodDeCanal dice de quién es un VOD.
+// vídeo, ya no llegan).
 const SIGUE_MS = 5000
-let delVod: { readonly id: string; readonly login: string } | null = null
 let sonando: { readonly login: string; readonly hasta: number } | null = null
-export const vodDeCanal = (video: VideoDetail): void => {
-  delVod = { id: video.id, login: video.owner.login }
-}
 addEventListener("goodttv-reproductor", (event) => {
   const detalle = (event as CustomEvent<Evento & EventoVod>).detail
   const login =
-    detalle.canal ??
-    (detalle.vod !== undefined && detalle.vod === delVod?.id ? delVod.login : undefined)
+    detalle.canal ?? (seguido?.id === detalle.vod ? seguido?.video?.owner.login : undefined)
   sonando =
     login !== undefined && detalle.fase === "reproduciendo" && !detalle.pausado
       ? { hasta: Date.now() + SIGUE_MS, login }
@@ -453,7 +474,14 @@ export const useMedia3Vod = (
     }
     addEventListener("goodttv-reproductor", onEvento)
     if (!android.vodPreparar(id)) {
-      const inicio = desde ?? resumeAt(vodProgress(id))
+      // Puede ser el mismo vídeo después de cerrar la esquina. La primera posición
+      // de esta reproducción vuelve a ser solo la referencia para medir el avance.
+      if (seguido?.id === id) {
+        seguido.guardado = Number.NaN
+        seguido.esperarMinimo = true
+        seguido.pausado = false
+      }
+      const inicio = desde ?? resumeAt(id)
       posicion.current = inicio
       // Mientras llega, ya en «inicio»: el chat del vídeo empieza a pedir desde ahí, no desde el principio.
       setEstado({ ...CARGANDO_VOD, posicion: inicio })
@@ -464,13 +492,13 @@ export const useMedia3Vod = (
       Promise.all([vodPlayback(id), desde === null ? window.api.sync?.settled() : undefined])
         .then(([lista]) => {
           if (!activo) return
-          const alDia = desde ?? resumeAt(vodProgress(id))
+          const alDia = desde ?? resumeAt(id)
           if (alDia !== inicio) {
             posicion.current = alDia
             setEstado({ ...CARGANDO_VOD, posicion: alDia })
             setReanudado(alDia > 0 ? alDia : null)
           }
-          android.vodAbrir(id, lista, alDia)
+          android.vodAbrir(id, lista, alDia, desde === null)
         })
         .catch(() => {
           if (!activo) return
@@ -490,7 +518,7 @@ export const useMedia3Vod = (
 
   const pausar = useCallback((pausa: boolean) => android.canalPausar(pausa), [])
   const irA = useCallback((segundos: number) => android.vodIrA(segundos), [])
-  const saltar = useCallback((segundos: number) => android.vodIrA(posicion.current + segundos), [])
+  const saltar = useCallback((segundos: number) => irA(posicion.current + segundos), [irA])
   const velocidad = useCallback((valor: number) => android.vodVelocidad(valor), [])
   const calidad = useCallback((nombre: string | null) => android.vodCalidad(nombre ?? ""), [])
   // Otra vez, donde iba, con la lista pedida de nuevo si la de antes ya no vale. Si mientras tanto se ha pasado a otra
@@ -501,16 +529,17 @@ export const useMedia3Vod = (
     const desdeAqui = posicion.current
     setEstado({ ...CARGANDO_VOD, posicion: desdeAqui })
     ponerRitmo.current = ritmo.current !== 1
-    vodPlayback(id)
+    vodPlayback(id, true)
       .then((lista) => {
-        if (actual.current === id) android.vodAbrir(id, lista, desdeAqui)
+        if (actual.current === id) android.vodAbrir(id, lista, desdeAqui, desde === null)
       })
       .catch(() => {
         if (actual.current !== id) return
         reintentando.current = false
+        // Al fallar el reproductor ya soltó el servicio y los mandos. Conservar
+        // su visita hasta salir del VOD para que otro reintento mantenga la calidad.
         setEstado({ ...CARGANDO_VOD, fase: "error", posicion: desdeAqui })
-        sinNadaQueVer()
       })
-  }, [id])
+  }, [desde, id])
   return { calidad, estado, irA, pausar, reanudado, reintentar, saltar, velocidad }
 }

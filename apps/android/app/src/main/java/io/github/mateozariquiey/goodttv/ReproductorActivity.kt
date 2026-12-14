@@ -34,6 +34,10 @@ class ReproductorActivity : Activity() {
         )
         val motor = Motor.obtener(this, "/motor.html" + if (opciones.isEmpty()) "" else "?" + opciones.joinToString("&"))
         motor.alRegistrar = { datos -> Log.i("GoodTTVEmpalme", datos.put("t", segundos()).toString()) }
+        intent.getStringExtra("precargar")?.takeIf { it.isNotEmpty() }?.let {
+            Reproductor.abrirConexiones(motor)
+            Reproductor.precargarTokens(motor, it)
+        }
         val canal = intent.getStringExtra("canal")?.takeIf { CANAL.matches(it) } ?: return
         val medida = intent.getStringExtra("medida")
         val nuevo = Reproductor(this, vista, recuperar = false, registrar = { datos ->
@@ -63,7 +67,7 @@ class ReproductorActivity : Activity() {
     }
 
     override fun onDestroy() {
-        reproductor?.soltar()
+        reproductor?.destruir()
         super.onDestroy()
     }
 }

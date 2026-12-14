@@ -10,12 +10,20 @@ import {
   useHomeChannels,
   useIdioma,
   useOpeningPrewarm,
+  usePageVisible,
   usePreferences,
   useRefreshOnReturnHome,
   useRefreshWhileVisible,
   useSyncedVersion,
 } from "@goodttv/interfaz"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { android } from "../api"
 import { Busqueda } from "./Busqueda"
 import { Canal } from "./Canal"
@@ -24,6 +32,7 @@ import { Cuenta } from "./Cuenta"
 import { Inicio } from "./Inicio"
 import { rutaDelVod } from "./media3"
 import { aInicio, navigate, routeHash, useRoute } from "./rutas"
+import { precalentarVideo } from "./Videos"
 import { Vod } from "./Vod"
 
 // GoodTTV en el teléfono: Inicio, la búsqueda, las categorías, el canal, los VOD y la cuenta, según la dirección (rutas.ts), sin barra
@@ -40,7 +49,52 @@ type Mini =
 const REFRESH_MS = 120_000 // como Inicio en la TV y la extensión
 
 const prewarmInApp = (login: string, mode: LatencyMode): void =>
-  android.canalPrecalentar(login, mode)
+  android.canalPrecalentar(login, mode, false)
+
+// Un solo gesto para los enlaces, los vídeos y las flechas. Al soltar ya sabemos si fue un toque, antes
+// del clic que cambia de pantalla. Un arrastre que vuelve al origen o un segundo dedo también lo anulan.
+const usePrecalentarAlTocar = (mode: LatencyMode | undefined) => {
+  const start = useRef<PointerEvent | null>(null)
+  const cancel = () => {
+    start.current = null
+  }
+  const check = ({ nativeEvent: e }: ReactPointerEvent) => {
+    const down = start.current
+    if (
+      down &&
+      (e.pointerId !== down.pointerId ||
+        Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 10)
+    )
+      cancel()
+  }
+  return {
+    onContextMenuCapture: cancel,
+    onPointerCancelCapture: cancel,
+    onPointerDownCapture: ({ nativeEvent: e }: ReactPointerEvent) => {
+      start.current = e.isPrimary && e.button === 0 ? e : null
+    },
+    onPointerMoveCapture: check,
+    onPointerUpCapture: (event: ReactPointerEvent) => {
+      check(event)
+      const down = start.current
+      cancel()
+      if (
+        !down ||
+        document.hidden ||
+        !(down.target instanceof Element) ||
+        !(event.target instanceof Element)
+      )
+        return
+      const link = down.target.closest<HTMLElement>("[data-live-login], [data-vod-id]")
+      if (!link?.contains(event.target)) return
+      const login = link.dataset["liveLogin"]
+      const id = link.dataset["vodId"]
+      if (login && mode) android.canalPrecalentar(login, mode, false)
+      if (id) precalentarVideo(id)
+    },
+    onScrollCapture: cancel,
+  }
+}
 
 export const App = () => {
   // Lo poco que pinta la app (la esquina, el aviso de la imagen en imagen) va en el idioma de la página.
@@ -68,9 +122,16 @@ export const App = () => {
   const lists = useHomeChannels(data, sketch, order)
   const { following, popular, recents } = lists
 
-  // Al abrir en Inicio, se precalienta el último canal visto si emite (REN-1, como en la extensión), en el motor de la
-  // app: al tocarlo, Media3 arranca con el empalme ya abierto.
-  useOpeningPrewarm(atHome, recents[0], preferences.latencyMode, preferencesLoaded, prewarmInApp)
+  // Como en la extensión, solo abrir un empalme completo si el último canal visto sigue en directo.
+  const visible = usePageVisible()
+  useOpeningPrewarm(
+    atHome,
+    recents[0],
+    preferences.latencyMode,
+    preferencesLoaded && visible && unreachable === undefined,
+    prewarmInApp,
+  )
+  const tap = usePrecalentarAlTocar(preferencesLoaded ? preferences.latencyMode : undefined)
 
   // El último canal abierto desde una lista o la búsqueda, con lo que se sabía de él; si se llega por la dirección,
   // lo que digan las listas.
@@ -133,7 +194,7 @@ export const App = () => {
   }, [enCanal])
 
   return (
-    <div className="app">
+    <div className="app" {...tap}>
       <Inicio
         account={auth?.kind === "authenticated" ? auth : undefined}
         following={following}

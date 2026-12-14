@@ -85,9 +85,20 @@ export {
   emoteSections,
   useLazyEmoteImages,
 } from "./player/emote-list"
+export { fragmentLoader } from "./player/fragment-loader"
 export { chosenLiveQuality } from "./player/live-quality"
 export { useOpeningPrewarm } from "./player/opening-prewarm"
-export { prewarmStream, usePrewarm } from "./player/prewarm"
+export {
+  constrainedConnection,
+  initialAbrHint,
+  networkInfo,
+  prefetchStreamTokens,
+  prewarmStream,
+  rememberBandwidth,
+  useLiveReturn,
+  usePrewarm,
+  warmStreamConnections,
+} from "./player/prewarm"
 export { type ChatView, useChat } from "./player/useChat"
 export { useChatAtBottom } from "./player/useChatAtBottom"
 export { useChatCompose } from "./player/useChatCompose"
@@ -105,6 +116,13 @@ export {
   routeParts,
   useHash,
 } from "./routes"
+export {
+  loadVisibleImage,
+  useChannelNeighbors,
+  useFirstVod,
+  useVisiblePlayback,
+  useVisibleStreamTokens,
+} from "./stream-preload"
 export {
   type SyncControls,
   syncCodeHint,
@@ -136,7 +154,10 @@ export {
 } from "./vod-data"
 export { formatAgo, formatClock } from "./vod-format"
 export {
+  crossesVodThreshold,
+  deferVodLink,
   isSeen,
+  MIN_PROGRESS_S,
   resumeAt,
   saveVodProgress,
   unfinishedVods,

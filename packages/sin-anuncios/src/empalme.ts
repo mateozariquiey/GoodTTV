@@ -3,7 +3,14 @@
 // de ellas. Cuando todas están en anuncio a la vez («pausa global»), rellena el hueco con el VOD que Twitch graba del
 // directo, que no lleva anuncios. Investigación privada: docs/decisiones.md (D11).
 import { unwrap } from "./media-time"
-import { type MediaSegment, parseMedia, type Want } from "./playlist"
+import {
+  AUDIO_ONLY,
+  type MediaSegment,
+  matchVariant,
+  parseMedia,
+  type Variant,
+  type Want,
+} from "./playlist"
 import {
   deviceId,
   type Fetch,
@@ -19,11 +26,15 @@ import {
 } from "./twitch-source"
 
 const POLL_MS = 2000
-// Sesiones de invitado por defecto, por orden de preferencia. mobile_feed@android va la última, de respaldo: en las
-// cuatro pausas globales de un vigía de 100 min (16-44 s, con anuncio en site, embed y popout a la vez) siguió dando el
-// directo, y no tuvo ningún anuncio en ~5000 sondeos de 6 canales (12 oct, D16). Da 1080p60 y los mismos fragmentos
-// que las demás.
-const SOURCES = ["site", "embed", "popout", "mobile_feed@android"]
+// Sesiones de invitado por defecto, por orden de preferencia. mobile_feed@android va la primera porque en las pruebas
+// (D16 y mediciones posteriores) no trae preroll ni midroll y responde más rápido: abriéndola primero y escalonando las
+// de respaldo reducimos la contención en 3G/4G sin perder protección frente a anuncios.
+const SOURCES = ["mobile_feed@android", "embed", "site", "popout"]
+const HEDGE_OPEN_MS = 4000 // margen amplio para 3G/Metro: solo abre respaldos antes si la primaria tarda de verdad (o ante anuncio/error al instante)
+const BACKUP_DELAY_MS = 4500 // dejamos la red libre para que el reproductor arranque y estabilice el búfer inicial
+const BACKUP_STEP_MS = 1200 // separación entre aperturas de respaldo en segundo plano para no saturar enlaces lentos
+const VOD_DEFER_MS = 6000 // posponer la apertura del VOD (2 GQL + 1 usher) hasta que el vídeo ya reproduzca
+const CACHED_PLAYLIST_TTL_MS = 2500 // ventana breve para absorber recargas _HLS_msn en vuelo justo tras cambiar de calidad
 const STALL_MS = 20_000 // una lista que no avanza en este tiempo (fin o reinicio de la emisión) se vuelve a abrir
 const VOD_RETURN_WAIT_MS = 25_000 // al volver del relleno, cuánto se espera al VOD antes de saltarse lo que falte
 // Con el directo por delante del cursor, cuánto se espera en total a que el VOD llegue a él, aunque siga creciendo
@@ -51,8 +62,10 @@ type Session = {
   liveEdge: number | null
   offset: number | null
   retryAt: number
+  started: boolean
   state: SessionState
   url: string | null
+  variants: readonly Variant[]
 }
 
 export type Published = {
@@ -76,6 +89,7 @@ type Fill = {
   probed: { readonly index: number; readonly time: number } | null
   published: number
   vodOffset: number | null
+  origin: VodSegment | null // hasta que haga falta pasar del tiempo de la lista al del vídeo
 }
 
 export type EmpalmeEvent = { readonly ev: string } & Record<string, unknown>
@@ -109,6 +123,13 @@ export type EmpalmeOptions = {
   readonly log?: (event: EmpalmeEvent) => void
   // La lista de variante de una sesión recién abierta (conexiones.ts).
   readonly onListOpened?: (url: string) => void
+  // Primer fragmento listo para reproducir: permite empezar a descargarlo antes de que el reproductor pida la lista.
+  // La extensión puede comprobar si la descarga sigue disponible al abrir la maestra.
+  readonly onPrefetchSegment?: (url: string, map: string | null) => (() => boolean) | undefined
+  // Abre primero la sesión principal y escalona las de respaldo una vez publicado el directo (reduce la contención en 3G/4G).
+  readonly staggerBackups?: boolean
+  // Pospone la búsqueda del VOD de respaldo hasta que el directo ya haya empezado (salvo si todas traen anuncio).
+  readonly deferVod?: boolean
   // Solo para probar a demanda (GOODTTV_PAUSA_SIMULADA): cada «every» s, «length» s en que todas las sesiones se
   // tratan como en anuncio, para ver y oír el relleno con el VOD sin esperar una pausa global real.
   // Pruebas: pausas globales simuladas cada `every` s (0: ninguna periódica) y, con atStart, una al arrancar.
@@ -122,6 +143,7 @@ export type EmpalmeOptions = {
   readonly fillSlack?: number | null
   // Cuánto por detrás del borde empieza a publicar: por defecto, 3 fragmentos; en el modo sin paradas, segundos.
   readonly startBackSeconds?: number | null
+  readonly startAtKeyframe?: boolean
 }
 
 export type EmpalmeStatus = {
@@ -139,6 +161,25 @@ export type EmpalmeStatus = {
 }
 
 const wantId = (want: Want): string => `${want.resolution}@${want.fps}`
+const heightOf = (resolution: string): number => Number(resolution.split("x")[1] ?? 0)
+const realisticBandwidth = (v: Variant): number => {
+  const h = heightOf(v.resolution)
+  const floor =
+    h >= 1080
+      ? v.fps >= 50
+        ? 6_800_000
+        : 4_500_000
+      : h >= 720
+        ? v.fps >= 50
+          ? 3_500_000
+          : 2_400_000
+        : h >= 480
+          ? 1_400_000
+          : h >= 360
+            ? 650_000
+            : 250_000
+  return Math.max(v.bandwidth, floor)
+}
 // Los BROADCAST-ID de Twitch son números que crecen con cada emisión (se comparan como texto: pueden ser largos).
 const olderBroadcast = (id: string, than: string): boolean =>
   /^\d+$/.test(id) &&
@@ -149,6 +190,7 @@ const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(do
 export class Empalme {
   readonly channel: string
   private readonly sessions: Session[]
+  private primary: OpenedVariant | undefined
   private readonly red: Fetch | undefined
   private readonly warmedHosts = new Set<string>()
   private readonly fetchPlaylist: (url: string) => Promise<string>
@@ -162,14 +204,33 @@ export class Empalme {
   private readonly returnAheadMaxMs: number
   private readonly log: (event: EmpalmeEvent) => void
   private readonly onListOpened: NonNullable<EmpalmeOptions["onListOpened"]>
+  private readonly onPrefetchSegment: EmpalmeOptions["onPrefetchSegment"]
+  private readonly staggerBackups: boolean
+  private readonly deferVod: boolean
   private want: Want | null
   private playing: Want | null = null
   private qualities: readonly { readonly id: string; readonly label: string }[] = []
+  private availableVariants: readonly Variant[] = []
   private vodSource: VodSource | null
   private vodOpening = false
+  private vodScheduled = false
   private vodRetryAt = 0
   private fillErrorAt = 0
   private generation = 0 // cambia con cada reinicio de la línea de tiempo; lo pedido o empezado antes se descarta
+  private variantGen = 0 // cambia al cambiar de calidad sin reabrir sesiones (ABR)
+  private readonly lastPlaylistByQuality = new Map<
+    string,
+    { readonly at: number; readonly segments: readonly Published[]; text: string | null }
+  >()
+  private seqAnchor: { readonly n: number; readonly seq: number } | null = null
+  private minNextN = 0
+  private backupsScheduled = false
+  private readonly backupTimers = new Set<ReturnType<typeof setTimeout>>()
+  private prefetchedFirst = false
+  private preparedForClick: (() => boolean) | undefined
+  private pressed = false
+  private prewarming = false
+  private onStandby = false
   private broadcastId: string | null = null
   private targetDuration = 0
   private filling: Fill | null = null
@@ -201,6 +262,7 @@ export class Empalme {
   private simulatedPauseUntil = 0
   private readonly fillSlack: number | null
   private readonly startBackSeconds: number | null
+  private readonly startAtKeyframe: boolean
   private vodFills = 0
   private visitFills = 0 // rellenos desde que empezó la visita actual del reproductor (newVisit)
   private startedAt = Date.now() // origen de las fases de consulta de las sesiones
@@ -217,15 +279,20 @@ export class Empalme {
       offset: null,
       priority,
       retryAt: 0,
+      started: false,
       state: "abriendo",
       type,
       url: null,
+      variants: [],
     }))
     this.want = options.want ?? null
     const red = options.fetch
     this.red = red
     this.fetchPlaylist = options.fetchPlaylist ?? ((url) => getText(url, {}, red))
     this.onListOpened = options.onListOpened ?? (() => undefined)
+    this.onPrefetchSegment = options.onPrefetchSegment
+    this.staggerBackups = options.staggerBackups === true && this.sessions.length > 1
+    this.deferVod = options.deferVod === true
     this.openSession =
       options.openSession ??
       ((channel, playerType, device, want) => openVariant(channel, playerType, device, want, red))
@@ -241,25 +308,36 @@ export class Empalme {
     this.simulatedPause = options.simulatedPause ?? null
     this.fillSlack = options.fillSlack === undefined ? 2 : options.fillSlack
     this.startBackSeconds = options.startBackSeconds ?? null
+    this.startAtKeyframe = options.startAtKeyframe === true
   }
 
-  async start(): Promise<void> {
+  // Al pasar de vídeo a audio o al volver, la sesión que ya suena tiene ambas variantes en la misma
+  // maestra. Usarla una vez evita volver a pedirla justo cuando compiten los dos reproductores.
+  forHandoff(next: Want | null): OpenedVariant | undefined {
+    const source = this.primary
+    if (
+      this.stopped ||
+      source === undefined ||
+      this.sessions[0]?.state !== "directo" ||
+      source.broadcastId === null ||
+      source.broadcastId !== this.broadcastId ||
+      !Number.isFinite(source.expires) ||
+      source.expires * 1000 <= Date.now() + 60_000 ||
+      (next?.resolution === AUDIO_ONLY) === (this.want?.resolution === AUDIO_ONLY)
+    )
+      return
+    const variant = matchVariant(source.variants, next, source.audio)
+    return variant === undefined ? undefined : { ...source, ...variant }
+  }
+
+  async start(prewarming = false, handoff?: OpenedVariant): Promise<void> {
+    this.prewarming = prewarming && this.staggerBackups
     const pause = this.simulatedPause
     if (pause?.atStart === true) {
       this.simulatedPauseUntil = Date.now() + pause.length * 1000
       this.log({ ev: "pausa-simulada", segundos: pause.length })
     }
-    // Todas las sesiones se abren a la vez y cada una empieza a sondear en cuanto abre: publica la primera que dé
-    // directo, sin esperar a las demás (cualquiera puede traer un anuncio de entrada). Sin calidad pedida, la fija la
-    // primera que abre (ver open).
     this.startedAt = Date.now()
-    await Promise.all(
-      this.sessions.map(async (session) => {
-        await this.open(session)
-        if (!this.stopped) this.loop(session) // si se paró mientras abría (otro canal, modo o calidad), nada
-      }),
-    )
-    if (this.stopped) return
     if (pause !== null && pause.every > 0) {
       const timer = setInterval(() => {
         this.simulatedPauseUntil = Date.now() + pause.length * 1000
@@ -267,17 +345,109 @@ export class Empalme {
       }, pause.every * 1000)
       this.timers.add(timer)
     }
+    if (this.staggerBackups) {
+      // Arrancamos solo la sesión principal (mobile_feed@android) para minimizar la contención de red al abrir.
+      // Si tarda más de HEDGE_OPEN_MS sin publicar, trae anuncio o falla, abrimos el resto inmediatamente.
+      const primary = this.sessions[0]
+      if (primary !== undefined) void this.startSession(primary, handoff)
+      const hedge = setTimeout(() => {
+        this.timers.delete(hedge)
+        if (!this.stopped && this.out.length === 0) this.launchBackups(false)
+      }, HEDGE_OPEN_MS)
+      this.timers.add(hedge)
+      return
+    }
+    // Sin escalonado (pruebas o pausa simulada al arranque): todas las sesiones se abren a la vez.
+    this.backupsScheduled = true
+    await Promise.all(this.sessions.map((session) => this.startSession(session)))
+  }
+
+  private async startSession(session: Session, handoff?: OpenedVariant): Promise<void> {
+    if (session.started || this.stopped) return
+    session.started = true
+    await this.open(session, handoff)
+    if (!this.stopped) this.loop(session)
+  }
+
+  private launchBackups(staggered: boolean): void {
+    if (this.stopped || this.prewarming) return
+    const pending = this.sessions.slice(1).filter((s) => !s.started)
+    if (pending.length === 0) return
+    if (!staggered) {
+      // Ante anuncio, error o retraso de la primaria, cancelamos las esperas y arrancamos todos los respaldos al instante.
+      for (const timer of this.backupTimers) {
+        clearTimeout(timer)
+        this.timers.delete(timer)
+      }
+      this.backupTimers.clear()
+      this.backupsScheduled = true
+      for (const session of pending) void this.startSession(session)
+      return
+    }
+    if (this.backupsScheduled) return
+    this.backupsScheduled = true
+    pending.forEach((session, idx) => {
+      const timer = setTimeout(
+        () => {
+          this.timers.delete(timer)
+          this.backupTimers.delete(timer)
+          if (!this.stopped) void this.startSession(session)
+        },
+        BACKUP_DELAY_MS + idx * BACKUP_STEP_MS,
+      )
+      this.timers.add(timer)
+      this.backupTimers.add(timer)
+    })
+  }
+
+  private scheduleVod(): void {
+    if (this.vodScheduled || !this.vodWanted || this.vodInjected || this.vodSource !== null) return
+    this.vodScheduled = true
+    const timer = setTimeout(() => {
+      this.timers.delete(timer)
+      if (!this.stopped) this.openVod()
+    }, VOD_DEFER_MS)
+    this.timers.add(timer)
+  }
+
+  // Ya se está pulsando. Ganamos el tiempo hasta el clic sin abrir las sesiones de apoyo ni el VOD
+  // si se suelta fuera. Si la lista aún no llegó, advance se ocupa cuando llegue.
+  prepareSegment(): void {
+    if (!this.prewarming || this.stopped) return
+    this.pressed = true
+    if (this.out.length > 0) this.prefetchFirst()
+  }
+
+  // Se está viendo la grabación. Basta con seguir una lista para poder volver al directo.
+  standby(): void {
+    this.onStandby = true
   }
 
   // Otro reproductor empieza a leer este empalme (se volvió al canal antes de que se parase): arranca con el margen
   // corto, así que el próximo relleno vuelve a ser el primero de la visita.
   newVisit(): void {
+    this.onStandby = false
     this.visitFills = 0
+    if (!this.prewarming) this.preparedForClick = undefined
+    if (!this.prewarming || this.stopped) return
+    this.prewarming = false
+    // Hasta el clic solo se pidió la sesión principal. Recuperamos también un anuncio, un error o un
+    // arranque lento que hayan ocurrido mientras el ratón estaba encima.
+    const primary = this.sessions[0]
+    if (
+      primary?.state === "error" ||
+      primary?.state === "anuncio" ||
+      (this.out.length === 0 && Date.now() - this.startedAt >= HEDGE_OPEN_MS)
+    )
+      this.launchBackups(false)
+    this.advance()
   }
 
   stop(): void {
     this.stopped = true
     this.filling = null
+    this.lastPlaylistByQuality.clear()
+    this.backupTimers.clear()
     for (const timer of this.timers) clearTimeout(timer) // también vale para setInterval
     this.notify()
   }
@@ -299,6 +469,132 @@ export class Empalme {
   // Número del último fragmento publicado (el de la recarga bloqueante), o null si aún no hay ninguno.
   lastPublished(): number | null {
     return this.out.at(-1)?.n ?? null
+  }
+
+  hasVariants(): boolean {
+    return this.availableVariants.length > 0
+  }
+
+  // Lista maestra HLS multi-calidad para ABR nativo en Media3 y hls.js, apuntando cada variante a /stream/<canal>/live.m3u8.
+  // Si se pasa preferId (q0), esa variante va la primera: Media3 siempre abre la primera de la lista maestra antes de
+  // que entre ABR, evitando un cambio de calidad innecesario justo al arrancar.
+  masterPlaylist(
+    buildUrl: (variant: Variant) => string,
+    preferId: string | null = null,
+  ): string | null {
+    if (this.availableVariants.length === 0) return null
+    // Si preferId no existe exactamente (p. ej. canales sin transcodificación que solo emiten en 1080p60), priorizamos
+    // la variante que ya abrió el empalme (this.playing) para que Media3/hls.js arranquen sin cambio innecesario.
+    const current =
+      this.playing === null ? undefined : matchVariant(this.availableVariants, this.playing)
+    const requested = this.availableVariants.find((v) => wantId(v) === preferId)
+    // Entre el puntero y el clic puede mejorar la estimación de red. Aprovechar el
+    // fragmento que ya se pidió y dejar la subida al ABR. Una bajada sí se respeta.
+    const available = this.preparedForClick?.()
+    this.preparedForClick = undefined
+    const preferred =
+      available &&
+      current &&
+      requested &&
+      heightOf(current.resolution) < heightOf(requested.resolution)
+        ? current
+        : (requested ?? current)
+    const ordered =
+      preferred === undefined
+        ? this.availableVariants
+        : [preferred, ...this.availableVariants.filter((v) => v !== preferred)]
+    const lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    for (const v of ordered) {
+      const attrs = [
+        `BANDWIDTH=${realisticBandwidth(v)}`,
+        `RESOLUTION=${v.resolution}`,
+        ...(v.fps > 0 ? [`FRAME-RATE=${v.fps.toFixed(3)}`] : []),
+        ...(v.codecs === undefined ? [] : [`CODECS="${v.codecs}"`]),
+      ]
+      lines.push(`#EXT-X-STREAM-INF:${attrs.join(",")}`, buildUrl(v))
+    }
+    return `${lines.join("\n")}\n`
+  }
+
+  cachedPlaylistFor(qualityId: string): string | null {
+    const entry = this.lastPlaylistByQuality.get(qualityId)
+    if (entry === undefined) return null
+    const text = entry.text
+    entry.text = null
+    return Date.now() - entry.at <= CACHED_PLAYLIST_TTL_MS ? text : null
+  }
+
+  // Cambia de calidad en caliente reutilizando las sesiones ya abiertas de usher (sin GQL ni usher) y conservando la
+  // numeración EXT-X-MEDIA-SEQUENCE para que Media3/hls.js cambien de variante sin corte.
+  switchQuality(next: Want): boolean {
+    // Durante un relleno con el VOD no vaciamos la ventana ni interrumpimos el relleno: se queda en curso hasta volver al directo.
+    if (this.filling !== null) return false
+    const nextId = wantId(next)
+    if (this.playing !== null && wantId(this.playing) === nextId) {
+      this.want = next
+      return false
+    }
+    if (this.want !== null && wantId(this.want) === nextId) return false
+    const prevId =
+      this.playing !== null ? wantId(this.playing) : this.want !== null ? wantId(this.want) : null
+    const prevText = this.playlist()
+    if (prevId !== null && prevText !== null) {
+      this.lastPlaylistByQuality.set(prevId, {
+        at: Date.now(),
+        segments: this.out.slice(),
+        text: prevText,
+      })
+    }
+    // Las etiquetas EXT-X-DISCONTINUITY que salen al vaciar `out` pasan a DISCONTINUITY-SEQUENCE para no retrocederla.
+    for (const segment of this.out) {
+      if (!segment.discontinuity) continue
+      this.discontinuities++
+      // Antes de este punto los fragmentos llevaban otro número de discontinuidad.
+      this.minNextN = Math.max(this.minNextN, segment.n)
+    }
+    const lastOut = this.out.at(-1)
+    const lastLive = [...this.out].reverse().find((s) => s.seq !== null)
+    const lastVod = [...this.out].reverse().find((s) => s.source === "vod")
+    // Nunca reutilizamos números MEDIA-SEQUENCE que ya identificaron trozos del VOD en esta URL.
+    if (lastVod !== undefined) this.minNextN = Math.max(this.minNextN, lastVod.n + 1)
+    if (lastLive !== undefined && lastLive.seq !== null) {
+      this.seqAnchor = { n: lastLive.n, seq: lastLive.seq }
+    } else if (lastOut !== undefined) {
+      this.minNextN = Math.max(this.minNextN, lastOut.n + 1)
+    }
+    this.want = next
+    this.variantGen++
+    this.out.length = 0
+    this.urls.clear()
+    this.published.clear()
+    this.skippedSeqs.clear()
+    this.nextSeq = null
+    if (!this.vodInjected) {
+      this.vodSource = null
+      this.vodScheduled = false
+      this.vodRetryAt = 0
+    }
+    let switched: Variant | undefined
+    for (const session of this.sessions) {
+      session.live.clear()
+      session.lastSeq = null
+      session.liveEdge = null
+      session.offset = null
+      if (session.variants.length > 0) {
+        const matched = matchVariant(session.variants, next)
+        if (matched !== undefined) {
+          session.url = matched.url
+          switched ??= matched
+          this.onListOpened(matched.url)
+          void this.pollNow(session)
+        }
+      }
+    }
+    this.playing =
+      switched !== undefined ? { fps: switched.fps, resolution: switched.resolution } : null
+    this.log({ calidad: nextId, ev: "cambio-calidad" })
+    this.notify()
+    return true
   }
 
   knowsVodUrl(url: string): boolean {
@@ -344,6 +640,21 @@ export class Empalme {
     })
   }
 
+  // El mismo comienzo para Media3, hls.js y la descarga adelantada. Sin EXT-X-START los dos reproductores
+  // se guían por TARGETDURATION (13 s para admitir el VOD) y arrancan demasiado atrás, sobre todo al volver.
+  private startMargin(): number {
+    // Con 2,5 fragmentos Media3 redondea a tres y se queda a 5-6 s del directo. Elegimos el principio
+    // del penúltimo, un milisegundo dentro para que el redondeo de EXTINF no nos mande al anterior.
+    if (this.startAtKeyframe && this.startBackSeconds === null && this.filling === null) {
+      const ms = this.out.slice(-2).reduce((sum, item) => sum + Math.round(1000 * item.duration), 0)
+      return Math.max(1, ms - 1) / 1000
+    }
+    return Math.max(
+      this.startBackSeconds ?? (this.filling !== null ? 16 : 0),
+      2.5 * (this.liveSegmentDuration() ?? 2),
+    )
+  }
+
   playlist(): string | null {
     if (this.out.length === 0) return null
     // TARGETDURATION no debe cambiar en la vida de la lista: con relleno se fija desde el principio.
@@ -361,6 +672,7 @@ export class Empalme {
       `#EXT-X-MEDIA-SEQUENCE:${first?.n ?? 0}`,
       `#EXT-X-DISCONTINUITY-SEQUENCE:${this.discontinuities}`,
       "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES",
+      `#EXT-X-START:TIME-OFFSET=-${this.startMargin().toFixed(3)}`,
     ]
     let map: string | null = null
     for (const s of this.out) {
@@ -382,9 +694,11 @@ export class Empalme {
 
   // --- Sesiones ---------------------------------------------------------------------------------------------
 
-  private async open(session: Session): Promise<void> {
+  private async open(session: Session, handoff?: OpenedVariant): Promise<void> {
     try {
-      let variant = await this.openSession(this.channel, session.type, session.device, this.want)
+      let variant =
+        handoff ?? (await this.openSession(this.channel, session.type, session.device, this.want))
+      if (this.stopped) return
       // Las sesiones se abren a la vez: si otra fijó ya la calidad, esta usa la misma (los fragmentos de una misma
       // variante comparten la ruta en todas las sesiones). Si el canal no la tiene (se eligió en otro canal, o la
       // emisión nueva viene con otras), se queda la de reserva de openVariant, la misma en todas las sesiones.
@@ -394,7 +708,13 @@ export class Empalme {
         if (same !== undefined) variant = { ...variant, ...same }
       }
       this.want ??= { fps: variant.fps, resolution: variant.resolution }
-      Object.assign(session, { backoff: 0, state: "abierta", url: variant.url })
+      Object.assign(session, {
+        backoff: 0,
+        state: "abierta",
+        url: variant.url,
+        variants: variant.variants,
+      })
+      if (session.priority === 0) this.primary = variant
       this.onListOpened(variant.url)
       this.failedOpens.clear()
       this.log({ broadcastId: variant.broadcastId, ev: "abierta", type: session.type })
@@ -413,10 +733,12 @@ export class Empalme {
       // visto en Twitch), usa la más parecida (pickVariant) y lo que publique esa sesión irá en otra calidad.
       if (this.playing === null) {
         this.playing = { fps: variant.fps, resolution: variant.resolution }
+        this.availableVariants = variant.variants
         this.qualities = variant.variants.map((v) => ({ id: wantId(v), label: v.name }))
+        this.notify() // master.m3u8 puede responder ya sin esperar a la primera lista de medios
       }
       if (variant.broadcastId !== null) this.broadcastId = variant.broadcastId
-      this.openVod() // ya con la calidad fijada
+      if (!this.deferVod) this.openVod() // en arranque rápido se pospone unos segundos tras empezar a publicar
     } catch (error) {
       // Canal sin emisión u otro fallo: se reintenta con espera creciente (2, 4, 8… hasta 30 s). Solo si lo dice Twitch
       // cuenta como que no emite: sin red o con Twitch fallando, la interfaz no debe decir que el canal está apagado.
@@ -424,11 +746,41 @@ export class Empalme {
       else this.failedOpens.delete(session.type)
       session.state = "error"
       session.url = null
+      session.variants = []
       session.backoff = Math.min(30_000, (session.backoff || 1000) * 2)
       session.retryAt = Date.now() + session.backoff
       this.log({ error: String(error).slice(0, 160), ev: "error-abrir", type: session.type })
+      if (this.staggerBackups) this.launchBackups(false)
       this.notify() // quien espera el primer fragmento puede saber ya que el canal no emite
     }
+  }
+
+  private async pollNow(session: Session): Promise<void> {
+    if (session.url === null || this.stopped) return
+    const generation = this.generation
+    const variantGen = this.variantGen
+    try {
+      this.receive(session, await this.fetchPlaylist(session.url), generation, variantGen)
+    } catch (error) {
+      if (generation === this.generation && variantGen === this.variantGen) {
+        this.log({ error: String(error).slice(0, 120), ev: "error-lista", type: session.type })
+        session.state = "error"
+        if (this.staggerBackups) this.launchBackups(false)
+      }
+    }
+  }
+
+  // En el DVR basta una lista para volver. En solo audio el reproductor sigue sonando: mantenemos
+  // dos listas, separadas medio ciclo. Si cualquiera deja de avanzar, falla o entra en anuncio,
+  // las demás vuelven a consultar en su turno, sin esperar al timeout de la petición bloqueada.
+  private canSkipPoll(session: Session, now: number): boolean {
+    const primary = this.sessions[0]
+    if (session === primary || primary?.state !== "directo") return false
+    if (this.onStandby) return now - primary.changedAt < 2 * POLL_MS
+    if (this.want?.resolution !== AUDIO_ONLY) return false
+    const backup = this.sessions[Math.floor(this.sessions.length / 2)]
+    if (session === backup || backup?.state !== "directo") return false
+    return now - Math.min(primary.changedAt, backup.changedAt) < 1.5 * POLL_MS
   }
 
   // Cada sesión consulta en cuanto abre y luego cada POLL_MS a hora fija, con las fases repartidas entre las
@@ -439,19 +791,13 @@ export class Empalme {
     const tick = async (): Promise<void> => {
       const startedAt = Date.now()
       if (this.stopped) return
+      if (this.canSkipPoll(session, startedAt)) {
+        schedule(slot(startedAt + POLL_MS / 2))
+        return
+      }
       // Solo se reabre ante un error: una sesión nueva puede traer preroll.
       if (session.state === "error" && Date.now() >= session.retryAt) await this.open(session)
-      if (session.url !== null && !this.stopped) {
-        const generation = this.generation
-        try {
-          this.receive(session, await this.fetchPlaylist(session.url), generation)
-        } catch (error) {
-          if (generation === this.generation) {
-            this.log({ error: String(error).slice(0, 120), ev: "error-lista", type: session.type })
-            session.state = "error"
-          }
-        }
-      }
+      if (session.url !== null && !this.stopped) await this.pollNow(session)
       if (this.stopped) return
       // La siguiente, en su fase y al menos medio periodo después (la primera, al abrir, no va en fase).
       schedule(slot(Math.max(Date.now(), startedAt + POLL_MS / 2)))
@@ -488,12 +834,16 @@ export class Empalme {
     }).catch(() => undefined)
   }
 
-  // Una respuesta pedida antes de un reinicio de la línea de tiempo es de la emisión anterior: se descarta.
-  receive(session: Session, text: string, generation = this.generation): void {
-    if (generation !== this.generation || this.stopped) return
+  // Una respuesta pedida antes de un reinicio de la línea de tiempo (o de un cambio de calidad) se descarta.
+  receive(
+    session: Session,
+    text: string,
+    generation = this.generation,
+    variantGen = this.variantGen,
+  ): void {
+    if (generation !== this.generation || variantGen !== this.variantGen || this.stopped) return
     const parsed = parseMedia(text, true)
     const { liveSequence } = parsed
-    this.warmConnection(parsed.segments)
     const segments =
       Date.now() < this.simulatedPauseUntil
         ? parsed.segments.map((segment) => ({ ...segment, ad: true, title: "pausa-simulada" }))
@@ -508,6 +858,8 @@ export class Empalme {
       return
     }
     this.ingest(session, segments, liveSequence)
+    // Si ya se precargó el primer fragmento (GET), warmConnection no duplica el HEAD sobre el mismo host.
+    this.warmConnection(parsed.segments)
   }
 
   // Emisión nueva: su numeración común empieza de cero. Se descarta lo situado, se empieza de nuevo con
@@ -520,6 +872,8 @@ export class Empalme {
       if (s !== keep) Object.assign(s, { retryAt: 0, state: "error", url: null })
     }
     this.nextSeq = null
+    this.seqAnchor = null
+    this.lastPlaylistByQuality.clear()
     this.urls.clear()
     this.refPdt.clear()
     this.clock.clear()
@@ -527,8 +881,12 @@ export class Empalme {
     this.skippedSeqs.clear()
     this.clockRef = null
     this.filling = null
+    this.fillErrorAt = 0
     this.pendingDiscontinuity = true
     this.playing = null // la emisión nueva puede venir con otras calidades
+    this.availableVariants = []
+    this.prefetchedFirst = false
+    this.preparedForClick = undefined
     if (!this.vodInjected) {
       this.vodSource = null
       this.vodRetryAt = 0
@@ -539,27 +897,31 @@ export class Empalme {
   // Busca el VOD de la emisión actual; si falla, se reintenta como pronto en un minuto (lo pide advance).
   private openVod(): void {
     if (!this.vodWanted || this.vodInjected || this.vodSource !== null || this.vodOpening) return
-    if (Date.now() < this.vodRetryAt || this.stopped) return
+    if (Date.now() < this.vodRetryAt || this.stopped || this.prewarming) return
     this.vodOpening = true
     const generation = this.generation
+    const variantGen = this.variantGen
     const vod = new Vod(this.channel, this.want, this.red)
     vod
       .open()
       .then(
         () => {
-          if (generation !== this.generation || this.stopped) return
+          if (generation !== this.generation || variantGen !== this.variantGen || this.stopped)
+            return
           this.vodSource = vod
           this.log({ ev: "vod", id: vod.id })
           this.advance() // por si esperaba al VOD para arrancar
         },
         (error: unknown) => {
-          this.vodRetryAt = Date.now() + 60_000
+          if (generation === this.generation && variantGen === this.variantGen) {
+            this.vodRetryAt = Date.now() + 60_000
+          }
           this.log({ error: String(error).slice(0, 160), ev: "vod-error" })
         },
       )
       .finally(() => {
         this.vodOpening = false
-        if (generation !== this.generation) this.openVod()
+        if (generation !== this.generation || variantGen !== this.variantGen) this.openVod()
       })
   }
 
@@ -588,6 +950,7 @@ export class Empalme {
     session.state = last?.ad === true ? "anuncio" : "directo"
     if (session.state === "anuncio" && !wasAd) {
       this.log({ ev: "anuncio", type: session.type })
+      if (this.staggerBackups) this.launchBackups(false)
       if (this.clockRef === session.type) this.moveClockRef()
     } else if (wasAd && session.state === "directo")
       this.log({ ev: "fin-anuncio", type: session.type })
@@ -732,20 +1095,37 @@ export class Empalme {
     if (this.nextSeq === null) {
       const entries = active.flatMap((s) => [...s.live.values()])
       if (entries.length === 0) {
-        // Arranque con todas las sesiones en anuncio (cada sesión nueva puede traer uno de entrada): en vez de
-        // esperar a que acabe alguno, se empieza en el VOD y se vuelve al directo como en un relleno.
-        // Todas: también las que aún están abriendo, que pueden traer el directo.
-        const opening = this.sessions.some((s) => s.state === "abriendo")
-        const allAds = !opening && active.length > 0 && active.every((s) => s.state === "anuncio")
-        if (allAds && this.out.length === 0 && this.canFill()) void this.fill()
+        // Si solo llegan anuncios de entrada, preparar la maestra del VOD mientras abren
+        // las demás sesiones. Para empezar a reproducirlo hay que esperar a todas:
+        // cualquiera de ellas aún podría traer el directo.
+        if (
+          this.out.length === 0 &&
+          active.length > 0 &&
+          active.every((s) => s.state === "anuncio")
+        ) {
+          if (this.sessions.some((s) => s.state === "abriendo")) this.openVod()
+          else if (this.canFill()) void this.fill()
+        }
         return
       }
       const indices = entries.map((e) => e.index)
-      // Arranque: unos fragmentos por detrás del borde (3, o los que quepan en startBackSeconds).
+      // Al abrir en Android, el primer punto de un relevo puede quedar bastante atrás tras una
+      // parada. Publicamos las referencias de toda la ventana disponible. EXT-X-START sigue
+      // indicando el fotograma de arranque y no se descargan los fragmentos anteriores.
       const durations = entries.map((e) => e.duration).sort((a, b) => a - b)
       const typical = durations[Math.floor(durations.length / 2)] ?? 2
       const back = this.startBackSeconds === null ? 3 : Math.ceil(this.startBackSeconds / typical)
-      this.nextSeq = Math.max(Math.min(...indices), Math.max(...indices) - back)
+      // Al cambiar de calidad (seqAnchor), emitimos toda la ventana disponible desde el primer seq con n >= 0 para que
+      // la numeración MEDIA-SEQUENCE de cada seq coincida exactamente con la calidad anterior y no salte fuera de ventana.
+      this.nextSeq =
+        this.seqAnchor !== null
+          ? Math.max(
+              Math.min(...indices),
+              this.seqAnchor.seq - Math.max(0, this.seqAnchor.n - this.minNextN),
+            )
+          : this.startAtKeyframe
+            ? Math.min(...indices)
+            : Math.max(Math.min(...indices), Math.max(...indices) - back)
     }
     for (;;) {
       const seq: number = this.nextSeq
@@ -769,8 +1149,39 @@ export class Empalme {
         this.skippedSeqs.add(seq)
         this.pendingDiscontinuity = true
         this.log({ ev: "hueco", motivo: allBehind ? "todas-atras" : "directo-por-delante", seq })
-      } else return
+      } else break
       this.nextSeq = seq + 1
+    }
+    if (this.out.length === 0) return
+    if (!this.prewarming) {
+      if (this.staggerBackups) this.launchBackups(true)
+      if (this.deferVod) this.scheduleVod()
+    }
+    if (!this.prewarming || this.pressed) this.prefetchFirst()
+  }
+
+  private prefetchFirst(): void {
+    if (this.prefetchedFirst || this.onPrefetchSegment === undefined) return
+    this.prefetchedFirst = true
+    // Solo el fragmento donde arrancará la reproducción. El primero de la lista puede quedar atrás
+    // y su descarga competiría con la que va a usarse, especialmente en una red móvil.
+    let margin = this.startMargin()
+    let target: Published | undefined
+    for (let i = this.out.length - 1; i >= 0; i--) {
+      target = this.out[i]
+      if (target === undefined) break
+      margin -= target.duration
+      if (margin <= 0.001) break
+    }
+    // Si Twitch aún lo está grabando, tanto Media3 como hls.js pueden leerlo mientras llega.
+    if (target?.seq != null) {
+      try {
+        this.warmedHosts.add(new URL(target.url).host)
+      } catch {
+        // URL no estándar en pruebas.
+      }
+      const available = this.onPrefetchSegment(target.url, target.map)
+      if (this.prewarming) this.preparedForClick = available ?? (() => true)
     }
   }
 
@@ -796,16 +1207,42 @@ export class Empalme {
     else if (previous?.pdt != null && !discontinuity) {
       pdt = new Date(Date.parse(previous.pdt) + previous.duration * 1000).toISOString()
     }
+    // Si falló el relleno, no hay corte por PTS. La lista puede traer de golpe medio minuto
+    // que ya hemos publicado. Descartar solo los trozos enteros cubiertos según la hora común.
+    if (
+      this.fillErrorAt !== 0 &&
+      previous?.source === "vod" &&
+      previous.pdt !== null &&
+      pdt !== null
+    ) {
+      const covered = Date.parse(previous.pdt) + previous.duration * 1000
+      const end = Date.parse(pdt) + segment.duration * 1000
+      if (end <= covered + 100 && end > covered - WINDOW_SECONDS * 1000) return
+    }
+    const n =
+      previous !== undefined
+        ? previous.n + 1
+        : this.seqAnchor !== null
+          ? Math.max(this.minNextN, this.seqAnchor.n + (segment.index - this.seqAnchor.seq))
+          : this.minNextN
+    this.seqAnchor = null
+    // Al volver a una calidad ya vista, el mismo trozo puede venir de otra sesión o pasar de
+    // PREFETCH a definitivo con otra ruta. hls.js rechaza toda la lista si cambia la URI de un
+    // número ya publicado. Se conserva solo si coinciden también la calidad y el índice del directo.
+    const previousList =
+      this.playing === null ? undefined : this.lastPlaylistByQuality.get(wantId(this.playing))
+    const media =
+      previousList?.segments.find((s) => s.n === n && s.seq === segment.index) ?? segment
     this.push({
       discontinuity,
       duration: segment.duration,
       from: null,
-      map: segment.map,
-      n: (previous?.n ?? -1) + 1,
+      map: media.map,
+      n,
       pdt,
       seq: segment.index,
       source,
-      url: segment.url,
+      url: media.url,
     })
     this.published.set(segment.index, source)
   }
@@ -884,8 +1321,10 @@ export class Empalme {
       probed: null,
       published: 0,
       vodOffset: null,
+      origin: null,
     }
     this.filling = fill
+    this.fillErrorAt = 0
     this.log({ ev: last === undefined ? "arranque-vod" : "relleno-inicio", seq: this.nextSeq })
     try {
       if (last === undefined) await this.startFromVod(fill)
@@ -902,10 +1341,25 @@ export class Empalme {
           .find((entry) => entry !== undefined && !entry.prefetch)
         fill.cursor = time + (real?.duration ?? last.duration)
       }
+      // Al arrancar desde el VOD, startFromVod ya acaba de pedir la lista. En las siguientes
+      // vueltas sí hay que actualizarla, incluso si aún no había margen para empezar.
+      let refresh = last !== undefined
+      let retried = false
       while (fill.alive()) {
-        if (await this.tryReturn(fill)) return
-        if (!fill.alive()) return
-        await this.fillFromVod(fill)
+        try {
+          if (await this.tryReturn(fill)) return
+          if (!fill.alive()) return
+          await this.fillFromVod(fill, refresh)
+        } catch (error) {
+          // Si ya se ha publicado VOD, volver sin su cursor puede repetir lo que acaba de sonar.
+          // Conservarlo un sondeo más si el VOD todavía avanzaba hace poco.
+          if (retried || fill.published === 0 || Date.now() - fill.lastVodAt >= VOD_RETURN_WAIT_MS)
+            throw error
+          if (!fill.alive()) return
+          retried = true
+          this.log({ ev: "relleno-reintento" })
+        }
+        refresh = true
         if (fill.alive()) await sleep(this.fillPollMs)
       }
     } catch (error) {
@@ -929,17 +1383,32 @@ export class Empalme {
     const start = source.segments.at(-2)
     if (!fill.alive()) return
     if (start === undefined) throw new Error("el VOD aún es demasiado corto")
-    const time = await this.probe(start.url, start.map)
-    if (!fill.alive()) return
-    fill.cursor = time
-    fill.vodOffset = time - start.elapsed
-    fill.anchor = { pdtMs: vodHour(source, start) ?? Number.NaN, time }
+    // Hasta que se pueda volver al directo basta con el reloj de la lista. Así no se pide
+    // la cabecera del mismo trozo que el reproductor va a empezar a descargar ahora.
+    fill.origin = start
+    fill.cursor = start.elapsed
+    fill.vodOffset = 0
+    fill.anchor = { pdtMs: vodHour(source, start) ?? Number.NaN, time: start.elapsed }
   }
 
-  private async fillFromVod(fill: Fill): Promise<void> {
+  // El cursor puede haber avanzado varios trozos. Trasladar tanto el cursor como su referencia
+  // conserva la hora de lo ya publicado, aunque el PTS no empiece en cero.
+  private async alignVod(fill: Fill): Promise<void> {
+    const start = fill.origin
+    if (start === null) return
+    const time = await this.probe(start.url, start.map)
+    // La otra lectura en paralelo puede haber fallado y estar ya reintentándose.
+    if (!fill.alive() || fill.origin !== start) return
+    fill.vodOffset = time - start.elapsed
+    fill.cursor += fill.vodOffset
+    fill.anchor = { pdtMs: fill.anchor.pdtMs, time }
+    fill.origin = null
+  }
+
+  private async fillFromVod(fill: Fill, refresh: boolean): Promise<void> {
     const source = this.vodSource
     if (source === null) return
-    await source.refresh()
+    if (refresh) await source.refresh()
     if (!fill.alive()) return
     const segments = source.segments
     const ref = segments.at(-1)
@@ -949,8 +1418,8 @@ export class Empalme {
       if (!fill.alive()) return
       fill.vodOffset = unwrap(time, fill.cursor) - ref.elapsed
     }
-    const offset = fill.vodOffset
     for (;;) {
+      const offset = fill.vodOffset
       const at = segments.findIndex((s) => s.elapsed + offset + s.duration > fill.cursor + 0.05)
       let segment: VodSegment | undefined = segments[at]
       if (segment === undefined) return // el VOD aún no llega al cursor
@@ -970,6 +1439,11 @@ export class Empalme {
       const end = start + segment.duration
       // El cursor cae dentro: se recorta en el corte comprobado (normalmente, el cursor).
       if (this.vodTrimmer != null && start < fill.cursor - 0.05 && end - fill.cursor > 0.5) {
+        if (fill.origin !== null) {
+          await this.alignVod(fill)
+          if (!fill.alive()) return
+          continue // recalcular los bordes antes de recortar por PTS
+        }
         const { map, url } = segment
         const trimmer = this.vodTrimmer
         const trim = (from: number): Promise<number | null> =>
@@ -1021,7 +1495,10 @@ export class Empalme {
     const firstEntry = entry(first)
     if (firstEntry === undefined) return false
     if (fill.probed?.index !== first) {
-      const time = await this.probe(firstEntry.url, firstEntry.map)
+      const [time] = await Promise.all([
+        this.probe(firstEntry.url, firstEntry.map),
+        this.alignVod(fill),
+      ])
       if (!fill.alive()) return true
       fill.probed = { index: first, time: unwrap(time, fill.cursor) }
     }
@@ -1072,12 +1549,14 @@ export class Empalme {
     const pdt = Number.isFinite(fill.anchor.pdtMs)
       ? new Date(fill.anchor.pdtMs + (start - fill.anchor.time) * 1000).toISOString()
       : null
+    const n = previous === undefined ? this.minNextN : previous.n + 1
+    this.minNextN = Math.max(this.minNextN, n + 1)
     this.push({
       discontinuity: this.pendingDiscontinuity,
       duration: segment.duration,
       from,
       map: segment.map,
-      n: (previous?.n ?? -1) + 1,
+      n,
       pdt,
       seq: null,
       source: "vod",

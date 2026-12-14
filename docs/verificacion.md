@@ -1,7 +1,7 @@
 # Verificación: qué está comprobado y qué falta
 
-El estado a 19 de noviembre de 2026: qué está comprobado hoy de cada versión y de cada función, con qué prueba, en qué
-fecha y con qué versión, y qué no lo está. El detalle de cada comprobación (cómo se hizo, las cifras y los datos) está en
+A 14 de diciembre de 2026, estas son las pruebas de cada versión y función, sus fechas y lo que
+falta por comprobar. El detalle de las pruebas, el procedimiento y las cifras están en
 el [diario](#el-diario), un archivo por versión publicada. Cómo se lanza cada prueba está en
 [desarrollo.md](desarrollo.md).
 
@@ -20,30 +20,43 @@ el [diario](#el-diario), un archivo por versión publicada. Cómo se lanza cada 
 
 ## Las tres versiones, hoy
 
-La última versión publicada es la 0.5.1, del 10 de noviembre, sin APK de Android. Lo que hay en `main` desde entonces
-(la categoría en la columna, cada pestaña con su sonido y el directorio de categorías, del 18 de noviembre) no ha salido
-en ninguna versión.
+La [0.7.1](verificacion/0.7.1.md), del 14 de diciembre, reúne los cambios del chat y del reproductor.
+Las pruebas posteriores se recogen en el [diario de lo aún sin publicar](verificacion/sin-publicar.md).
 
 ### Extensión
 
-- **Pruebas automáticas:** `bun run verify` (589 pruebas), la prueba de la interfaz en Chrome for Testing 156
-  (55 pasos) y en Firefox 158 (52) y la de humo pasan el 19 de noviembre, tras [la auditoría](verificacion/0.6.0.md#la-auditoría-de-noviembre-limpieza-y-rendimiento-d51-d52). En
-  Zen pasó por última vez al publicar la 0.5.1, el 10 de noviembre (50 pasos).
+- **Pruebas automáticas del 14 de diciembre.** Pasan `bun run verify` y la prueba de la interfaz
+  en Chrome for Testing (57 pasos), Firefox y Zen (54 en cada uno). El 13 se probaron también
+  los recorridos de humo en Chrome y Firefox. En el Helium del sobremesa se probaron los clics
+  en la lista, las flechas, los controles del reproductor y el retroceso con un perfil temporal.
 - **Recorridos del 18 de noviembre:** la columna de seguidos (D47) y el directorio de categorías en inglés y en español
   (D49). **Del 19,** con lo que la auditoría unió entre la extensión y Android: la cuadrícula en ventanas de verdad
   (59 pasos), retroceder el directo y los VOD, y el chat con emotes.
-- **Rendimiento del reproductor:** la última comparación con la versión anterior es del 19 de noviembre, con el búfer
-  del directo a 30 s (D52): sin regresiones en las paradas, la CPU, el hilo de la página ni los fotogramas perdidos, y
-  la página ocupa 630 MB menos con cuatro canales. D48 (18 nov) cambió lo que hace una pestaña oculta: ahora sigue
-  sonando, y cuánto gasta eso está sin medir.
+- [**Rendimiento del reproductor, 13 de diciembre**](verificacion/0.7.1.md#navegador).
+  Comparación con la 0.7.0 y con versiones intermedias. En Chrome, Firefox y Zen, desde la primera tarjeta de
+  un VOD hasta el fotograma pedido y con el enlace sin preparar. En Chrome, también al cambiar de canal,
+  al retroceder, al bajar y recuperar el caudal de la red y al reproducir cuatro canales en pestañas distintas.
+  El 14 de diciembre, a 720p manual,
+  con la red limitada a 6 Mb/s, la imagen llegó antes en 12 de 16 parejas en Chrome, 11 de 16 en Firefox
+  y 5 de 8 en Zen.
 - **Sin comprobar:** casi nada se ha visto con una cuenta de Twitch de verdad desde octubre (se usa la cuenta falsa del
   laboratorio), y la guía de Chrome no se ha seguido en Windows.
 
 ### Android
 
-- **La última versión con APK es la 0.6.0,** del 20 de noviembre, firmada con la clave de siempre. La 0.5.1 salió sin
-  él. En el S25, ese día: medida frente a la 0.5.0 sin regresiones, lo nuevo recorrido con la variante de medida, y la
-  release instalada encima de la 0.5.0 conserva la cuenta ([diario](verificacion/0.6.0.md#la-auditoría-de-noviembre-limpieza-y-rendimiento-d51-d52)).
+- [**La 0.7.1 en el S25 Ultra y en el emulador**](verificacion/0.7.1.md#android). El 13 de diciembre,
+  en el teléfono con wifi y la APK de medida, se probaron el primer canal, los cambios de canal,
+  los VOD, el retroceso y el paso de vídeo a audio y vuelta. En doce saltos a 1080p60 se llegó
+  al segundo elegido con 10 ms de error como máximo, frente a los 8,95 s anteriores.
+  En el emulador se comprobaron también la red limitada y los ajustes posteriores de calidad,
+  renovación de listas, relevo, saltos, último fotograma y pausa durante un salto.
+  Queda repetir los últimos ajustes en el S25 y medir con datos móviles.
+- **La 0.7.0,** del 30 de noviembre, firmada con la clave de siempre. En el S25, el 29:
+  medida frente a la 0.6.0 sin regresiones (abrir un canal en 833 ms frente a 923, ninguna parada), la sincronización
+  y el aviso de reanudación recorridos con la app de depuración, y la release instalada encima de la anterior
+  ([diario](verificacion/0.7.0.md#la-070-medida-y-publicada-29-y-30-nov)).
+- **La 0.6.0,** del 20 de noviembre: medida frente a la 0.5.0 sin regresiones, lo nuevo recorrido con la variante de
+  medida, y la release instalada encima de la 0.5.0 conserva la cuenta ([diario](verificacion/0.6.0.md#la-auditoría-de-noviembre-limpieza-y-rendimiento-d51-d52)).
 - **En el S25, el 5 de noviembre:** la versión final de la 0.5.0 contra la de antes de D41 y D42, sin regresiones (abrir
   un canal en 944 ms frente a 1047, ningún fotograma perdido y ninguna parada). La release instalada encima conserva la
   cuenta del usuario.
@@ -62,9 +75,9 @@ en ninguna versión.
 - **No está instalada en ninguna TV desde hacia el 19 de octubre.** Lo último comprobado en una TV de verdad, con el
   mando, es la 0.2.2 y la 0.2.3, el 16 de octubre: el audio por HDMI, la decodificación por hardware, el mando y leer a
   3 m ([diario](verificacion/0.2.1-0.2.3.md#en-el-mini-pc-la-tv-y-el-mando)).
-- **Desde entonces, solo pruebas automáticas:** las 13 e2e de Electron pasan el 19 de noviembre, ya sin el reproductor
-  oficial de Twitch y con el servidor local en HTTP (D51). El AppImage, extraído, abre por HTTP, enseña «Populares» y
-  reproduce un directo abierto con las teclas del mando (20 nov, con D51).
+- **Desde entonces, solo pruebas automáticas:** las 13 e2e de Electron pasan el 14 de diciembre, ya sin el reproductor
+  oficial de Twitch y con el servidor local en HTTP (D51). El [AppImage de la 0.7.1](verificacion/0.7.1.md#tv),
+  extraído, abre por HTTP, enseña «Populares» y reproduce un directo abierto con el teclado.
 - **Rendimiento, frente a la 0.5.0:** el primer fotograma igual (580 frente a 586 ms, 6 nov) y los fotogramas perdidos
   igual (0,46 frente a 0,53 %, 10 nov) ([diario](verificacion/0.5.1.md#la-tv-en-inglés-y-sin-cuenta-d44)).
 - **No recibe funciones nuevas de momento (D50).**
@@ -117,5 +130,7 @@ tienen añadidos posteriores al final.
 | [0.5.0.md](verificacion/0.5.0.md) | 2-5 nov | Electron 44.10.2, el idioma a mano (D35), las paradas y las conexiones (D36-D39), la reconexión de Android (D38, D40), la cuadrícula (D42), la interfaz de D41 y la versión final en el S25 |
 | [0.5.1.md](verificacion/0.5.1.md) | 6-10 nov | La TV en inglés y sin cuenta (D44) |
 | [0.6.0.md](verificacion/0.6.0.md) | 11-20 nov | La categoría en la columna (D47), cada pestaña con su sonido (D48), el directorio de categorías (D49), la auditoría de noviembre (D51-D53), «Reintentar» (D54) y «Populares» (D55) |
-| [sin-publicar.md](verificacion/sin-publicar.md) | Desde el 21 nov | Lo que se compruebe después de la 0.6.0 |
+| [0.7.0.md](verificacion/0.7.0.md) | 21-30 nov | La pausa larga en el directo, tirar para refrescar y las miniaturas al día (D56), la sincronización entre dispositivos (D57) y el aviso de reanudación |
+| [0.7.1.md](verificacion/0.7.1.md) | 30 nov-14 dic | Arranque de directos y grabaciones, saltos en Android, «Seguir viendo» y «Últimos mensajes» en la extensión |
+| [sin-publicar.md](verificacion/sin-publicar.md) | Desde el 14 dic | Lo que se compruebe después de la 0.7.1 |
 

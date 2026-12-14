@@ -6,6 +6,7 @@ import {
   thumbnailAt,
   videosOf,
   vodMasterUrl,
+  vodMasterUrls,
 } from "./vods"
 
 // Una red falsa: a GQL contesta lo que se le dé; a lo demás, el texto de `files` por URL.
@@ -74,6 +75,29 @@ describe("videosOf", () => {
 })
 
 describe("vodMasterUrl", () => {
+  it("un POST para las visibles, sin desplazar las respuestas si falta una", async () => {
+    const access = (signature: string) => ({
+      data: { videoPlaybackAccessToken: { signature, value: "{}" } },
+    })
+    const { bodies, red } = fakeRed([access("a"), { errors: [{}] }, access("c")])
+    const urls = await vodMasterUrls("1", ["2", "3"], red)
+    expect(red).toHaveBeenCalledOnce()
+    expect(bodies).toMatchObject([["1", "2", "3"].map((id) => ({ variables: { id } }))])
+    expect(
+      Array.from(urls, ([id, url]) => [id, new URL(url).searchParams.get("sig")]).sort(),
+    ).toEqual([
+      ["1", "a"],
+      ["3", "c"],
+    ])
+  })
+
+  it("sin una respuesta por consulta no atribuye el acceso de otra tarjeta a la primera", async () => {
+    const { red } = fakeRed([
+      { data: { videoPlaybackAccessToken: { signature: "s", value: "{}" } } },
+    ])
+    expect((await vodMasterUrls("1", ["2"], red)).size).toBe(0)
+  })
+
   it("la lista maestra de usher con el token del vídeo", async () => {
     const { red } = fakeRed({ data: { videoPlaybackAccessToken: { signature: "s", value: "{}" } } })
     const url = new URL(await vodMasterUrl("2904365699", red))
@@ -198,6 +222,68 @@ describe("liveArchive", () => {
     data: {
       videoPlaybackAccessToken: { signature: "s", value: JSON.stringify({ chansub }) },
     },
+  })
+
+  it("el lote comparte la primera con la barra por red y no sale si esta ya dio el acceso", async () => {
+    const access = token({ restricted_bitrates: [] })
+    const a = sequence(stream, access)
+    const b = sequence([access, access], stream)
+    await liveArchive("canal", a)
+    expect((await vodMasterUrls("2913105176", ["2"], b)).size).toBe(2)
+    expect((await vodMasterUrls("2913105176", ["2"], a)).size).toBe(1)
+    expect((await liveArchive("canal", b))?.archiveId).toBe("2913105176")
+    expect(a).toHaveBeenCalledTimes(2)
+    expect(b).toHaveBeenCalledTimes(2)
+  })
+
+  it("la barra aprovecha el token de la primera tarjeta visible y comprueba sus restricciones", async () => {
+    for (const restricted of [[], ["chunked"]]) {
+      const red = sequence(token({ restricted_bitrates: restricted }), stream)
+      await vodMasterUrl("2913105176", red)
+      expect((await liveArchive("canal", red))?.archiveId).toBe(
+        restricted.length ? null : "2913105176",
+      )
+      expect(red).toHaveBeenCalledTimes(2)
+    }
+  })
+
+  it("aprovecha la comprobación de la barra una sola vez, sin volver a pedir el token del VOD", async () => {
+    const red = sequence(stream, token({ restricted_bitrates: [] }), token({}))
+    const archive = await liveArchive("canal", red)
+    expect(archive?.archiveId).toBe("2913105176")
+    const first = new URL(await vodMasterUrl("2913105176", red))
+    expect(first.pathname).toBe("/vod/2913105176.m3u8")
+    expect(red).toHaveBeenCalledTimes(2)
+    await vodMasterUrl("2913105176", red)
+    expect(red).toHaveBeenCalledTimes(3)
+  })
+
+  it("no comparte la respuesta con otro vídeo, otra red ni una apertura tardía", async () => {
+    const red = sequence(stream, token({ restricted_bitrates: [] }), token({}), token({}))
+    const other = sequence(token({}))
+    vi.useFakeTimers()
+    try {
+      await liveArchive("canal", red)
+      await vodMasterUrl("2913105176", other)
+      expect(other).toHaveBeenCalledOnce()
+      await vodMasterUrl("100", red)
+      expect(red).toHaveBeenCalledTimes(3)
+      vi.advanceTimersByTime(10_000)
+      await vodMasterUrl("2913105176", red)
+      expect(red).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("un fallo o una restricción nueva invalida la respuesta anterior del mismo vídeo", async () => {
+    for (const result of [new Error("sin red"), token({ restricted_bitrates: ["chunked"] })]) {
+      const red = sequence(stream, token({ restricted_bitrates: [] }), stream, result, token({}))
+      await liveArchive("canal", red)
+      await liveArchive("canal", red)
+      await vodMasterUrl("2913105176", red)
+      expect(red).toHaveBeenCalledTimes(5)
+    }
   })
 
   it("con el VOD que graba la emisión, si se ve como invitado", async () => {

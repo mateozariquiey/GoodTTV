@@ -30,9 +30,12 @@ export type Android = {
   canalPausar(pausa: boolean): void
   canalSaltar(segundos: number): void
   canalAlDirecto(): void
-  canalPrecalentar(canal: string, modo: string): void
+  canalPrecalentar(canal: string, modo: string, volver: boolean): void
+  canalPrecargarTokens(canales: string): void
+  motorConexiones(): void
   vodPreparar(id: string): boolean
-  vodAbrir(id: string, lista: string, desde: number): void
+  vodPrecalentar(lista: string): void
+  vodAbrir(id: string, lista: string, desde: number, reanudar: boolean): void
   vodIrA(segundos: number): void
   vodVelocidad(valor: number): void
   vodCalidad(nombre: string): void

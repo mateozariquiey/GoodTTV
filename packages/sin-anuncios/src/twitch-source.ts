@@ -12,7 +12,8 @@ import {
 import {
   attrs,
   broadcastIdOf,
-  listVariants,
+  matchVariant,
+  parseVariants,
   pickVariant,
   type Variant,
   type Want,
@@ -38,11 +39,9 @@ export const deviceId = (): string =>
 
 // Error HTTP con su código: 404 en usher significa que el canal no emite.
 export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    url: string,
-  ) {
-    super(`HTTP ${status} ${url.slice(0, 60)}`)
+  constructor(readonly status: number) {
+    // La URL puede llevar credenciales, incluso en la ruta.
+    super(`HTTP ${status}`)
   }
 }
 
@@ -61,43 +60,51 @@ export const getText = async (
     redirect: "error",
     signal: AbortSignal.timeout(8000),
   })
-  if (!response.ok) throw new HttpError(response.status, url)
+  if (!response.ok) throw new HttpError(response.status)
   return response.text()
 }
 
-export const getBytes = async (
-  url: string,
-  range = false,
-  red: Fetch = globalFetch,
-): Promise<Bytes> => {
+const readBytes = async (url: string, red: Fetch, limit?: number): Promise<Bytes> => {
   const response = await red(url, {
-    headers: { "User-Agent": USER_AGENT, ...(range ? { Range: "bytes=0-262143" } : {}) },
+    headers: {
+      "User-Agent": USER_AGENT,
+      ...(limit === undefined ? {} : { Range: `bytes=0-${limit - 1}` }),
+    },
     redirect: "error",
     signal: AbortSignal.timeout(20_000),
   })
-  if (!response.ok) throw new HttpError(response.status, url)
+  if (!response.ok) throw new HttpError(response.status)
   return new Uint8Array(await response.arrayBuffer())
 }
 
+export const getBytes = (url: string, range = false, red: Fetch = globalFetch): Promise<Bytes> =>
+  readBytes(url, red, range ? 256 * 1024 : undefined)
+
 export type TokenData = { readonly signature: string; readonly value: string }
 
-// Una petición a GQL como invitado: una consulta, o una persistida (`extensions`) como las del reproductor web.
+// Una consulta de invitado, una persistida (`extensions`) o un lote de consultas en un solo POST.
+type GqlQuery = Readonly<Record<string, unknown>>
 export const gqlRequest = async (
-  body: Readonly<Record<string, unknown>>,
+  body: GqlQuery | readonly GqlQuery[],
   device: string,
   red: Fetch = globalFetch,
-): Promise<unknown> =>
-  JSON.parse(
-    await getText(
-      "https://gql.twitch.tv/gql",
-      {
-        body: JSON.stringify(body),
-        headers: { "Client-ID": CLIENT_ID, "Content-Type": "text/plain", "X-Device-Id": device },
-        method: "POST",
-      },
-      red,
-    ),
+): Promise<unknown> => {
+  const text = await getText(
+    "https://gql.twitch.tv/gql",
+    {
+      body: JSON.stringify(body),
+      headers: { "Client-ID": CLIENT_ID, "Content-Type": "text/plain", "X-Device-Id": device },
+      method: "POST",
+    },
+    red,
   )
+  try {
+    return JSON.parse(text)
+  } catch {
+    // El error de JSON.parse puede incluir parte de la respuesta, también si contiene un token.
+    throw new Error("respuesta de gql ilegible")
+  }
+}
 
 const gql = (
   query: string,
@@ -132,6 +139,20 @@ export const vodToken = async (
 ): Promise<TokenData | null> =>
   tokenOf(pick(await gql(VOD_TOKEN_QUERY, { id }, device, red), "data", "videoPlaybackAccessToken"))
 
+// Como vodToken, pero Twitch responde a todas las consultas en orden en el mismo POST.
+export const vodTokens = async (
+  ids: readonly string[],
+  red: Fetch,
+): Promise<(TokenData | null)[]> => {
+  const queries = ids.map((id) => ({ query: VOD_TOKEN_QUERY, variables: { id } }))
+  const results = await gqlRequest(queries, deviceId(), red)
+  if (!Array.isArray(results) || results.length !== ids.length) return []
+  return results.map((item) => {
+    const token = tokenOf(pick(item, "data", "videoPlaybackAccessToken"))
+    return token?.signature && token.value ? token : null
+  })
+}
+
 // La lista maestra de un VOD en usher, con su token de invitado: usher no les inserta anuncios.
 export const vodMasterOf = (id: string, token: TokenData): string => {
   const params = new URLSearchParams({
@@ -148,6 +169,7 @@ export const vodMasterOf = (id: string, token: TokenData): string => {
 }
 
 export type OpenedVariant = Variant & {
+  readonly audio?: Variant
   readonly broadcastId: string | null
   readonly expires: number
   readonly variants: readonly Variant[]
@@ -161,23 +183,140 @@ export const sessionKind = (
   return { platform, playerType }
 }
 
-// Abre una sesión de invitado de un tipo de reproductor (site, embed, popout, mobile_feed@android…) y elige la
-// variante pedida.
-export const openVariant = async (
-  channel: string,
-  source: string,
-  device: string,
-  want: Want | null,
+// Solo se comparte el token de invitado de un mismo canal y tipo de sesión, por red. Cada apertura pide su
+// propia lista maestra a usher. Las peticiones en curso van aparte para que el límite de la caché no las expulse.
+type StreamToken = TokenData & { readonly expires: number }
+type TokenBatch = { readonly done: Promise<void>; readonly waitUntil: number }
+type TokenCache = {
+  readonly ready: Map<string, { readonly expiresAt: number; readonly token: StreamToken }>
+  readonly batches: Map<string, TokenBatch>
+  readonly requests: Map<string, Promise<StreamToken>>
+}
+const TOKEN_MARGIN_MS = 60_000
+const TOKEN_MAX_TTL_MS = 15 * 60_000
+const MAX_PREFETCH_BATCH = 6
+// Una ida y vuelta normal de GQL (~190 ms) desde que salió el lote. Un clic tardío no vuelve a esperar.
+const BATCH_WAIT_MS = 250
+const tokenCaches = new WeakMap<Fetch, TokenCache>()
+
+const cacheFor = (red: Fetch): TokenCache => {
+  let cache = tokenCaches.get(red)
+  if (cache === undefined) {
+    cache = { ready: new Map(), batches: new Map(), requests: new Map() }
+    tokenCaches.set(red, cache)
+  }
+  return cache
+}
+
+const tokenKey = (channel: string, source: string): string => `${channel.toLowerCase()}:${source}`
+
+const streamTokenOf = (data: unknown): StreamToken | null => {
+  const token = tokenOf(data)
+  if (token === null || token.signature === "") return null
+  try {
+    const expires = Number(pick(JSON.parse(token.value) as unknown, "expires") ?? 0)
+    return { ...token, expires }
+  } catch {
+    return null
+  }
+}
+
+const readCachedToken = (cache: TokenCache, key: string): StreamToken | null => {
+  const entry = cache.ready.get(key)
+  if (entry === undefined) return null
+  if (Date.now() < entry.expiresAt) return entry.token
+  cache.ready.delete(key)
+  return null
+}
+
+const storeCachedToken = (cache: TokenCache, key: string, token: StreamToken): void => {
+  const now = Date.now()
+  const expiresAt = Math.min(token.expires * 1000 - TOKEN_MARGIN_MS, now + TOKEN_MAX_TTL_MS)
+  if (!Number.isFinite(token.expires) || expiresAt <= now) return
+  cache.ready.set(key, { expiresAt, token })
+  if (cache.ready.size > 40) {
+    const oldest = cache.ready.keys().next().value
+    if (oldest !== undefined) cache.ready.delete(oldest)
+  }
+}
+
+export const prefetchTokens = async (
+  channels: readonly string[],
   red: Fetch = globalFetch,
-): Promise<OpenedVariant> => {
+  source = "mobile_feed@android",
+): Promise<void> => {
+  const cache = cacheFor(red)
+  const pending = new Map<string, string>()
+  for (const raw of channels) {
+    const login = raw.toLowerCase()
+    const key = tokenKey(login, source)
+    if (cache.batches.has(key) || cache.requests.has(key) || readCachedToken(cache, key)) continue
+    pending.set(key, login)
+    if (pending.size >= MAX_PREFETCH_BATCH) break
+  }
+  if (pending.size === 0) return
   const { platform, playerType } = sessionKind(source)
+  const queries = Array.from(pending.values(), (login) => ({
+    query: TOKEN_QUERY,
+    variables: { login, platform, playerType },
+  }))
+  const keys = Array.from(pending.keys())
+  const batch: TokenBatch = {
+    waitUntil: performance.now() + BATCH_WAIT_MS,
+    done: gqlRequest(queries, deviceId(), red)
+      .catch(() => null) // Es especulativo. Si falla, la apertura pide el token normal.
+      .then((results) => {
+        for (const [index, key] of keys.entries()) {
+          // Si el clic ya lanzó su propia petición, este lote perdió ese canal, aunque llegue primero.
+          if (cache.batches.get(key) !== batch) continue
+          cache.batches.delete(key)
+          if (!Array.isArray(results)) continue
+          const token = streamTokenOf(pick(results[index], "data", "streamPlaybackAccessToken"))
+          if (token !== null) storeCachedToken(cache, key, token)
+        }
+      }),
+  }
+  for (const key of keys) cache.batches.set(key, batch)
+  return batch.done
+}
+
+const waitForBatch = async (batch: TokenBatch): Promise<void> => {
+  const remaining = batch.waitUntil - performance.now()
+  if (remaining <= 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      batch.done,
+      new Promise<void>((done) => (timer = setTimeout(done, remaining))),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const fetchStreamToken = async (
+  channel: string,
+  platform: string,
+  playerType: string,
+  device: string,
+  red: Fetch,
+): Promise<StreamToken> => {
   const result = await gql(TOKEN_QUERY, { login: channel, platform, playerType }, device, red)
   const data = pick(result, "data", "streamPlaybackAccessToken")
   // Un canal que no existe da null sin más (comprobado el 5 nov). Con errors, es Twitch quien ha fallado y no dice nada del canal.
   if (data === null && pick(result, "errors") !== undefined) throw new Error("gql con errores")
   if (data === null) throw new NotLiveError("el canal no existe")
-  const token = tokenOf(data)
+  const token = streamTokenOf(data)
   if (token === null) throw new Error("sin token de reproducción")
+  return token
+}
+
+const fetchMasterWithToken = async (
+  channel: string,
+  platform: string,
+  token: TokenData,
+  red: Fetch,
+): Promise<string> => {
   const params = new URLSearchParams({
     allow_audio_only: "true",
     allow_source: "true",
@@ -190,23 +329,75 @@ export const openVariant = async (
     supported_codecs: "h264",
     token: token.value,
   })
-  const master = await getText(
+  return getText(
     `https://usher.ttvnw.net/api/channel/hls/${channel.toLowerCase()}.m3u8?${params}`,
     {},
     red,
-  ).catch((error: unknown) => {
-    const rejected =
-      error instanceof HttpError &&
-      error.status >= 400 &&
-      error.status < 500 &&
-      error.status !== 408 &&
-      error.status !== 429
-    throw rejected ? new NotLiveError(error.message) : error
-  })
-  const variant = pickVariant(master, want)
+  )
+}
+
+// Abre una sesión de invitado de un tipo de reproductor (site, embed, popout, mobile_feed@android…) y elige la
+// variante pedida. Si ya hay un token precargado y vigente, se salta GQL; si usher lo rechaza, reintenta con uno nuevo.
+export const openVariant = async (
+  channel: string,
+  source: string,
+  device: string,
+  want: Want | null,
+  red: Fetch = globalFetch,
+): Promise<OpenedVariant> => {
+  const { platform, playerType } = sessionKind(source)
+  const cache = cacheFor(red)
+  const key = tokenKey(channel, source)
+  const batch = cache.batches.get(key)
+  if (batch !== undefined) await waitForBatch(batch)
+
+  const request = (): Promise<StreamToken> => {
+    const current = cache.requests.get(key)
+    if (current !== undefined) return current
+    cache.batches.delete(key)
+    const pending = fetchStreamToken(channel, platform, playerType, device, red)
+      .then((token) => {
+        storeCachedToken(cache, key, token)
+        return token
+      })
+      .finally(() => cache.requests.delete(key))
+    cache.requests.set(key, pending)
+    return pending
+  }
+
+  let token: StreamToken
+  let master: string
+  for (let attempt = 0; ; attempt++) {
+    // También al reintentar: otra apertura puede haber renovado ya el token rechazado.
+    const cached = readCachedToken(cache, key)
+    token = cached ?? (await request())
+    try {
+      master = await fetchMasterWithToken(channel, platform, token, red)
+      break
+    } catch (error) {
+      // Un error de red puede incluir la URL completa de usher.
+      if (!(error instanceof HttpError)) throw new Error("fallo de red en usher")
+      const { status } = error
+      if (status === 400 || status === 401 || status === 403) {
+        if (cache.ready.get(key)?.token === token) cache.ready.delete(key)
+        if (cached !== null && attempt === 0) continue
+      }
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        throw new NotLiveError(error.message)
+      }
+      throw error
+    }
+  }
+  const { audio, variants } = parseVariants(master)
+  const variant = matchVariant(variants, want, audio)
   if (variant === undefined) throw new NotLiveError("la lista maestra no tiene vídeo")
-  const expires = Number(pick(JSON.parse(token.value) as unknown, "expires") ?? 0)
-  return { ...variant, broadcastId: broadcastIdOf(master), expires, variants: listVariants(master) }
+  return {
+    ...variant,
+    broadcastId: broadcastIdOf(master),
+    expires: token.expires,
+    ...(audio === undefined ? {} : { audio }),
+    variants,
+  }
 }
 
 export type VodSegment = {
@@ -316,19 +507,22 @@ export const videoTrackOf = async (
 }
 
 // Tiempo del contenido al principio de un fragmento: PTS en TS, tfdt en fMP4 (map: su segmento de inicialización).
-// Lee solo el principio (petición por rangos).
+// El reloj suele estar en los primeros 2 KiB. Si no alcanza, se conserva la sonda de 256 KiB.
 export const probeTime = async (
   url: string,
   map: string | null,
   red: Fetch = globalFetch,
 ): Promise<number> => {
-  const bytes = await getBytes(url, true, red)
-  const time =
-    map === null
-      ? firstVideoPts(bytes)
-      : await videoTrackOf(map, red).then((track) =>
-          track === null ? null : fmp4FirstVideoTime(bytes, track),
-        )
+  const limit = 8 * 1024
+  const [bytes, track] = await Promise.all([
+    readBytes(url, red, limit),
+    map === null ? null : videoTrackOf(map, red),
+  ])
+  if (map !== null && track === null) throw new Error("sin pista de vídeo")
+  const read = (part: Bytes): number | null =>
+    track === null ? firstVideoPts(part) : fmp4FirstVideoTime(part, track)
+  let time = read(bytes)
+  if (time === null && bytes.length === limit) time = read(await getBytes(url, true, red))
   if (time === null || !Number.isFinite(time)) throw new Error("fragmento sin tiempo de vídeo")
   return time
 }

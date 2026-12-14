@@ -5,72 +5,121 @@ import android.util.Base64
 import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.atomic.AtomicInteger
 
 // Solo Twitch y sus CDN: la página no puede usar esto como un proxy abierto.
 private val PERMITIDOS = listOf("twitch.tv", "ttvnw.net", "live-video.net", "cloudfront.net")
+// La precarga especulativa solo necesita los CDN de segmentos/mapas del directo (nunca twitch.tv ni cloudfront).
+private val PERMITIDOS_PRECARGA = listOf("ttvnw.net", "live-video.net")
 
 // Cabeceras de la petición original que no se reenvían: Origin y Referer son justo lo que Twitch no debe ver (la
 // lista de variante da 403 con un Origin ajeno), y las demás las pone la conexión.
 private val NO_REENVIAR = setOf("origin", "referer", "host", "content-length", "accept-encoding", "x-goodttv-peticion")
 
+// Se parsea una sola vez con el propio parser de OkHttp (HttpUrl) para evitar discrepancias de host, puerto o userinfo.
+private fun validarUrl(urlTexto: String, dominios: List<String>): HttpUrl? {
+    val url = urlTexto.toHttpUrlOrNull() ?: return null
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+    return url.takeIf { dominios.any { dom -> url.host == dom || url.host.endsWith(".$dom") } }
+}
+
 // Lo que la página pide a /red (web/red-nativa.ts): la petición original a Twitch, en JSON y en Base64, en la cabecera
-// x-goodttv-peticion (shouldInterceptRequest no da el cuerpo de las peticiones). La app la hace sin Origin, como el
-// fondo de la extensión, y devuelve la respuesta tal cual, leída a medida que llega. Corre en los hilos de Chromium,
-// varias a la vez.
+// x-goodttv-peticion (shouldInterceptRequest no da el cuerpo de las peticiones). La app la hace con RedCompartida
+// (OkHttp con HTTP/2, caché DNS y el mismo pool de conexiones que Media3), sin Origin, y devuelve la respuesta tal cual.
 class RedNativa {
     private val enCurso = AtomicInteger()
 
-    fun atender(request: WebResourceRequest): WebResourceResponse {
+    // Precarga especulativa del primer fragmento del directo (/red/precargar): dispara el GET en RedCompartida para que
+    // Media3 lo lea directamente de RAM sin DNS, TLS ni TTFB.
+    fun precargar(request: WebResourceRequest): WebResourceResponse {
+        val urlTexto = request.requestHeaders.entries
+            .firstOrNull { it.key.equals("x-goodttv-url", ignoreCase = true) }?.value
+            ?: return vacia(400, "Bad Request")
+        val url = validarUrl(urlTexto, PERMITIDOS_PRECARGA) ?: return vacia(403, "Forbidden")
+        RedCompartida.precargarSegmento(url)
+        return vacia(204, "No Content")
+    }
+
+    fun atender(request: WebResourceRequest): WebResourceResponse = try {
+        enviar(request)
+    } catch (_: JSONException) {
+        vacia(400, "Bad Request")
+    } catch (_: IllegalArgumentException) {
+        // Una cabecera inválida, también al decodificar Base64, no debe tumbar la WebView.
+        vacia(400, "Bad Request")
+    }
+
+    private fun enviar(request: WebResourceRequest): WebResourceResponse {
         val cabecera = request.requestHeaders.entries
             .firstOrNull { it.key.equals("x-goodttv-peticion", ignoreCase = true) }?.value
             ?: return vacia(400, "Bad Request")
         val peticion = JSONObject(String(Base64.decode(cabecera, Base64.DEFAULT), Charsets.UTF_8))
-        val url = URL(peticion.getString("url"))
-        if (url.protocol != "https" || PERMITIDOS.none { url.host == it || url.host.endsWith(".$it") }) {
-            return vacia(403, "Forbidden")
-        }
+        val urlTexto = peticion.getString("url")
+        val url = validarUrl(urlTexto, PERMITIDOS) ?: return vacia(403, "Forbidden")
         val inicio = SystemClock.elapsedRealtime()
         val simultaneas = enCurso.incrementAndGet()
         try {
-            val conexion = url.openConnection() as HttpURLConnection
-            conexion.instanceFollowRedirects = false // como redirect: "error" en @goodttv/sin-anuncios
-            conexion.connectTimeout = 10_000
-            conexion.readTimeout = 25_000
-            conexion.requestMethod = peticion.getString("method")
+            val builder = Request.Builder().url(url)
             val cabeceras = peticion.getJSONObject("headers")
+            var contentType: String? = null
             for (nombre in cabeceras.keys()) {
-                if (nombre.lowercase() !in NO_REENVIAR) conexion.setRequestProperty(nombre, cabeceras.getString(nombre))
+                val baja = nombre.lowercase()
+                if (baja == "content-type") contentType = cabeceras.getString(nombre)
+                if (baja !in NO_REENVIAR) builder.header(nombre, cabeceras.getString(nombre))
             }
-            if (!peticion.isNull("body")) {
-                conexion.doOutput = true
-                conexion.outputStream.use { it.write(peticion.getString("body").toByteArray()) }
+            val metodo = peticion.getString("method").uppercase()
+            if (metodo !in setOf("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH")) {
+                return vacia(405, "Method Not Allowed")
             }
-            val estado = conexion.responseCode
+            val cuerpoPeticion = if (!peticion.isNull("body")) {
+                peticion.getString("body").toRequestBody((contentType ?: "text/plain; charset=utf-8").toMediaTypeOrNull())
+            } else if (metodo == "POST" || metodo == "PUT" || metodo == "PATCH") {
+                ByteArray(0).toRequestBody(null)
+            } else {
+                null
+            }
+            builder.method(metodo, cuerpoPeticion)
+            val respuesta = RedCompartida.cliente.newCall(builder.build()).execute()
+            val estado = respuesta.code
             // Nunca la URL entera: la de usher y la de las listas llevan el token y la firma.
             Log.i(
                 "GoodTTVRed",
-                "${url.host} ${url.path.split('/').take(3).joinToString("/")} $estado " +
+                "${url.host} $metodo $estado ${respuesta.protocol} " +
                     "${SystemClock.elapsedRealtime() - inicio}ms simultaneas=$simultaneas hilo=${Thread.currentThread().name}",
             )
-            if (estado in 300..399) return vacia(502, "Bad Gateway") // una redirección es un error para quien pide
-            val cuerpo: InputStream = (if (estado >= 400) conexion.errorStream else conexion.inputStream)
-                ?: ByteArrayInputStream(ByteArray(0))
-            val salida = conexion.headerFields
-                .filterKeys { it != null && it.lowercase() !in setOf("content-encoding", "transfer-encoding", "connection") }
+            if (estado in 300..399) {
+                respuesta.close()
+                return vacia(502, "Bad Gateway")
+            }
+            val salida = respuesta.headers.toMultimap()
+                .filterKeys { it.lowercase() !in setOf("content-encoding", "transfer-encoding", "connection") }
                 .mapValues { it.value.joinToString(", ") }
-            val tipo = conexion.contentType ?: "application/octet-stream"
+            val tipo = respuesta.header("Content-Type") ?: "application/octet-stream"
+            val sinCuerpo = metodo == "HEAD" || estado == 204 || estado == 304
+            val cuerpo: InputStream = if (sinCuerpo) {
+                respuesta.close()
+                ByteArrayInputStream(ByteArray(0))
+            } else {
+                respuesta.body?.byteStream() ?: run {
+                    respuesta.close()
+                    ByteArrayInputStream(ByteArray(0))
+                }
+            }
             return WebResourceResponse(
                 tipo.substringBefore(';').trim(),
                 Regex("charset=([^;]+)").find(tipo)?.groupValues?.get(1),
                 estado,
-                conexion.responseMessage?.ifBlank { null } ?: "OK",
+                respuesta.message.ifBlank { "OK" },
                 salida,
                 cuerpo,
             )

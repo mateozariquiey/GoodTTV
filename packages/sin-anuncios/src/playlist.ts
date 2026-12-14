@@ -11,6 +11,7 @@ export const attrs = (text: string): Readonly<Record<string, string>> =>
 
 export type Variant = {
   readonly bandwidth: number
+  readonly codecs?: string
   readonly fps: number
   readonly name: string
   readonly resolution: string
@@ -24,10 +25,11 @@ export type Want = { readonly fps: number; readonly resolution: string }
 export const AUDIO_ONLY = "audio_only"
 export const AUDIO_ONLY_WANT: Want = { fps: 0, resolution: AUDIO_ONLY }
 
-// Variantes de vídeo de la lista maestra (sin «solo audio»), de más a menos ancho de banda.
-export const listVariants = (master: string): readonly Variant[] => {
+// Leer cada maestra una vez. Mantener el audio aparte para que nunca aparezca entre las calidades de vídeo.
+export const parseVariants = (master: string) => {
   const names = new Map<string, string>()
   const variants: Variant[] = []
+  let audio: Variant | undefined
   let pending: Readonly<Record<string, string>> | null = null
   for (const line of master.split("\n")) {
     if (line.startsWith("#EXT-X-MEDIA:")) {
@@ -38,58 +40,51 @@ export const listVariants = (master: string): readonly Variant[] => {
     } else if (line.startsWith("#EXT-X-STREAM-INF:")) pending = attrs(line.slice(18))
     else if (pending !== null && line !== "" && !line.startsWith("#")) {
       const resolution = pending["RESOLUTION"]
+      const common = {
+        bandwidth: Number(pending["BANDWIDTH"] ?? 0),
+        ...(pending["CODECS"] === undefined ? {} : { codecs: pending["CODECS"] }),
+        url: line.trim(),
+      }
       if (resolution !== undefined) {
         variants.push({
-          bandwidth: Number(pending["BANDWIDTH"] ?? 0),
+          ...common,
           fps: Math.round(Number(pending["FRAME-RATE"] ?? 30)),
           name: names.get(pending["VIDEO"] ?? "") ?? resolution,
           resolution,
-          url: line.trim(),
         })
+      } else if (pending["VIDEO"] === AUDIO_ONLY) {
+        audio ??= { ...common, ...AUDIO_ONLY_WANT, name: AUDIO_ONLY }
       }
       pending = null
     }
   }
-  return variants.sort((a, b) => b.bandwidth - a.bandwidth)
+  return { audio, variants: variants.sort((a, b) => b.bandwidth - a.bandwidth) }
 }
+
+export const listVariants = (master: string): readonly Variant[] => parseVariants(master).variants
 
 const heightOf = (resolution: string): number => Number(resolution.split("x")[1] ?? 0)
 
-// La variante de solo audio de la lista maestra, si la trae.
-const audioOnlyVariant = (master: string): Variant | undefined => {
-  let pending: Readonly<Record<string, string>> | null = null
-  for (const line of master.split("\n")) {
-    if (line.startsWith("#EXT-X-STREAM-INF:")) pending = attrs(line.slice(18))
-    else if (pending !== null && line !== "" && !line.startsWith("#")) {
-      if (pending["RESOLUTION"] === undefined && pending["VIDEO"] === AUDIO_ONLY) {
-        return {
-          bandwidth: Number(pending["BANDWIDTH"] ?? 0),
-          fps: 0,
-          name: AUDIO_ONLY,
-          resolution: AUDIO_ONLY,
-          url: line.trim(),
-        }
-      }
-      pending = null
-    }
-  }
-  return undefined
-}
-
-// La variante pedida. Si el canal no la tiene (se eligió en otro canal), la misma resolución con otros fotogramas por
-// segundo o, si no, la mejor que no pase de esa resolución: no gasta más de lo que se eligió. Sin nada de eso, o sin
-// calidad pedida, la de más ancho de banda. Todas las sesiones eligen así la misma.
-export const pickVariant = (master: string, want: Want | null): Variant | undefined => {
-  const variants = listVariants(master)
+// Si el canal no tiene la calidad pedida, la misma resolución a otros fps o la mejor que no pase de ella.
+// Solo audio si lo hay, o el vídeo que menos gasta.
+export const matchVariant = (
+  variants: readonly Variant[],
+  want: Want | null,
+  audio?: Variant,
+): Variant | undefined => {
   if (want === null) return variants[0]
-  // Solo audio; si el canal no lo da, el vídeo que menos gasta.
-  if (want.resolution === AUDIO_ONLY) return audioOnlyVariant(master) ?? variants.at(-1)
+  if (want.resolution === AUDIO_ONLY) return audio ?? variants.at(-1)
   return (
     variants.find((v) => v.resolution === want.resolution && v.fps === want.fps) ??
     variants.find((v) => v.resolution === want.resolution) ??
     variants.find((v) => heightOf(v.resolution) <= heightOf(want.resolution)) ??
     variants[0]
   )
+}
+
+export const pickVariant = (master: string, want: Want | null): Variant | undefined => {
+  const { audio, variants } = parseVariants(master)
+  return matchVariant(variants, want, audio)
 }
 
 // BROADCAST-ID identifica la emisión: cambia si el canal termina y vuelve a emitir.

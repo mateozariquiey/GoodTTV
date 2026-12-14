@@ -15,8 +15,11 @@ export type VodLoad =
 
 // Los datos de un VOD (título, canal, miniaturas, chat): suelen estar ya pedidos (vod-cache.ts), al pasar el ratón por
 // su tarjeta o, retrocediendo un directo, al ver el canal. retry: los pide otra vez, tras un fallo.
+// En Android el vídeo puede seguir en una esquina después de desmontar esta pantalla.
+// El reproductor recibe la ficha aunque la pantalla ya no la necesite.
 export const useVodDetail = (
   id: string,
+  onDetail?: (video: VideoDetail) => void,
 ): { readonly load: VodLoad; readonly retry: () => void } => {
   const [load, setLoad] = useState<VodLoad>({ kind: "loading" })
   const [attempt, setAttempt] = useState(0)
@@ -30,6 +33,7 @@ export const useVodDetail = (
     setLoad({ kind: "loading" })
     vodDetail(id)
       .then((video) => {
+        if (video?.id === id) onDetail?.(video)
         if (active) setLoad(video === null ? { kind: "missing" } : { kind: "ready", video })
       })
       .catch(() => {
@@ -38,7 +42,7 @@ export const useVodDetail = (
     return () => {
       active = false
     }
-  }, [attempt, id])
+  }, [attempt, id, onDetail])
   const retry = useCallback(() => setAttempt((value) => value + 1), [])
   return { load, retry }
 }

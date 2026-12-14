@@ -60,6 +60,8 @@ class Motor private constructor(app: Context, private val ruta: String) {
                 WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER),
         ) { "La WebView no admite mensajes con ArrayBuffer" }
         web.settings.javaScriptEnabled = true
+        // D39: el motor recuerda hasta tres hosts de listas para conectar con ellos al volver a abrir la app.
+        web.settings.domStorageEnabled = true
         web.settings.allowFileAccess = false
         web.settings.allowContentAccess = false
         // Sin mostrar, su proceso no debe perder prioridad: el empalme tiene que seguir sondeando a Twitch.
@@ -92,6 +94,12 @@ class Motor private constructor(app: Context, private val ruta: String) {
             }
         }
         return peticion
+    }
+
+    // Desde el hilo principal, al terminar o cancelar el relevo. Si se perdió el motor o el aviso,
+    // las listas se paran igualmente al vencer el plazo de inactividad.
+    fun cerrarVisita(visita: String) {
+        if (!caido) pagina?.postMessage(JSONObject().put("cerrarVisita", visita).toString())
     }
 
     // Media3 ya no espera la respuesta: la página aborta la petición (si no había terminado).

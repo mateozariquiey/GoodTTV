@@ -35,6 +35,7 @@ class Paginas(
         val url = request.url
         if (deLaApp(url)) {
             if (url.path == "/red") return red.atender(request)
+            if (url.path == "/red/precargar") return red.precargar(request)
             return archivo(url.path?.trimStart('/').orEmpty().ifEmpty { "index.html" })
         }
         // Una navegación con POST (un formulario) no pasa por shouldOverrideUrlLoading: se para aquí.

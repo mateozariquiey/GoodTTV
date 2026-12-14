@@ -57,7 +57,7 @@ export const chatEmoteOf = (element: Element): ChatEmoteInfo | null => {
       provider !== undefined && provider in EMOTE_PROVIDER
         ? (provider as ChatEmote["provider"])
         : undefined,
-    url: base.src,
+    url: base.src || base.dataset["src"] || "",
   }
 }
 

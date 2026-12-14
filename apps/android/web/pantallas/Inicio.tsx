@@ -14,6 +14,7 @@ import {
   usePreviewVersion,
   useRefreshOnReturnHome,
   useRefreshWhileVisible,
+  useVisibleStreamTokens,
 } from "@goodttv/interfaz"
 import {
   ArrowsDownUpIcon,
@@ -22,6 +23,7 @@ import {
   UserIcon,
 } from "@phosphor-icons/react"
 import { type ReactNode, useCallback, useEffect, useState } from "react"
+import { android } from "../api"
 import { Avatar, Reintentar } from "./comun"
 import { Opciones } from "./controles"
 import { Refrescar } from "./Refrescar"
@@ -39,9 +41,14 @@ type Account = { readonly displayName: string; readonly profileImageUrl?: string
 // populares, como en la extensión. Cada directo, con su miniatura pequeña y el título (la «lista
 // con miniatura», investigacion/android/interfaz/propuesta-and3.html).
 
+const abrirConexiones = () => android.motorConexiones()
+export const precargarCanales = (logins: readonly string[]): void =>
+  android.canalPrecargarTokens(logins.join(","))
+
 const aMedias = () => (window.api.vods === undefined ? [] : unfinishedVods().slice(0, 8))
 
 const linkProps = (channel: Channel, onOpen: Open) => ({
+  "data-live-login": channel.live ? channel.login : undefined,
   href: routeHash({ login: channel.login, view: "channel" }),
   onClick: (event: { preventDefault: () => void }) => {
     event.preventDefault()
@@ -209,7 +216,12 @@ export const Inicio = ({
   useRefreshOnReturnHome(!hidden, refreshGuest)
   // Las miniaturas que se ven son las de la lista de Inicio o, sin cuenta, las de los populares de invitado.
   const listed = resource.kind === "ready" ? resource.updatedAt : undefined
-  const previews = usePreviewVersion(!hidden, signedIn ? listed : guest.updatedAt)
+  const loadedAt = signedIn ? listed : guest.updatedAt
+  const previews = usePreviewVersion(!hidden, loadedAt)
+  const page = useVisibleStreamTokens(!hidden && !enVideos && unreachable === undefined, loadedAt, {
+    preload: precargarCanales,
+    warmConnections: abrirConexiones,
+  })
   // Tirar para refrescar: los directos (sin cuenta, también los populares), sus miniaturas y los vídeos a medias. Sin
   // poder comprobar la cuenta, o con Inicio en error, lo mismo que «Reintentar».
   const refrescar = (): Promise<unknown> => {
@@ -343,7 +355,11 @@ export const Inicio = ({
     )
   }
   return (
-    <div className={`pantalla inicio${hidden ? " pantalla--debajo" : ""}`} inert={hidden}>
+    <div
+      className={`pantalla inicio${hidden ? " pantalla--debajo" : ""}`}
+      inert={hidden}
+      ref={page}
+    >
       <header className="barra barra--inicio">
         <span aria-hidden="true" className="logo" />
         <span className="marca">GoodTTV</span>

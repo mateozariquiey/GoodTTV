@@ -11,6 +11,8 @@ import {
   useGuestPopular,
   usePreviewVersion,
   useRefreshWhileVisible,
+  useVisibleStreamTokens,
+  warmStreamConnections,
 } from "@goodttv/interfaz"
 import { useCallback, useMemo, useState } from "react"
 import { Avatar } from "./Avatar"
@@ -28,6 +30,7 @@ const GUEST_PLACEHOLDERS = 12 // la forma de «Populares ahora» sin cuenta, mie
 const GUEST_REFRESH_MS = 120_000 // como los directos de Inicio (Desktop.tsx)
 
 const linkProps = (channel: Channel, onOpen: Open) => ({
+  "data-live-login": channel.live ? channel.login : undefined,
   href: routeHash({ login: channel.login, view: "channel" }),
   onClick: (event: { preventDefault: () => void }) => {
     event.preventDefault()
@@ -222,7 +225,11 @@ export const HomeView = ({
   // renuevan con los refrescos automáticos, como mucho cada 5 min. A mano, F5, que carga la página y con ella una
   // versión nueva.
   const listed = resource.kind === "ready" ? resource.updatedAt : undefined
-  const { version } = usePreviewVersion(true, signedIn ? listed : guest.updatedAt)
+  const loadedAt = signedIn ? listed : guest.updatedAt
+  const { version } = usePreviewVersion(true, loadedAt)
+  const page = useVisibleStreamTokens(!inVideos && unreachable === undefined, loadedAt, {
+    warmConnections: warmStreamConnections,
+  })
   // Sin poder comprobar la cuenta no se pide nada a Twitch: lo que se ve, si hay algo, es lo de la última vez.
   const notice =
     unreachable === undefined ? null : (
@@ -253,7 +260,7 @@ export const HomeView = ({
     return <div className="page">{notice ?? <p className="page__note">{t("Cargando…")}</p>}</div>
   }
   return (
-    <div className="page">
+    <div className="page" ref={page}>
       {notice}
       {vods.length > 0 ? (
         <div className="page__section page__tabs">

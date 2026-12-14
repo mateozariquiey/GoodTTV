@@ -7,16 +7,17 @@ import {
   formatUptime,
   formatViewers,
   liveBar,
-  prefetchVodMaster,
   t,
   useBehind,
   useChannelDetails,
+  useChannelNeighbors,
   useChat,
   useFollowing,
   useHlsPlayer,
   useIdioma,
   useLiveArchive,
   useRecentChannel,
+  useVisiblePlayback,
   useWatchTime,
 } from "@goodttv/interfaz"
 import {
@@ -41,6 +42,7 @@ import {
   FullscreenButton,
   TheaterButton,
   useControlsAwake,
+  usePlayerSurface,
   useSurfaceClicks,
   useVolume,
   VolumeControl,
@@ -51,6 +53,7 @@ import { SKIP_S, SkipButton } from "./SkipButton"
 import { contextOf, shortcutFor } from "./shortcuts"
 import { ChannelVideos } from "./Videos"
 import { usePageSeen, usePageVisible } from "./visibilidad"
+import { prepareRewind } from "./vod-start"
 
 // Un canal: el vídeo manda. Los controles salen al mover el ratón sobre él y se ocultan solos, con el cursor, mientras
 // se reproduce. Debajo, la ficha del canal; al lado, el chat de solo lectura, retrasado como la imagen.
@@ -89,7 +92,7 @@ export const ChannelView = ({
 }: Props) => {
   // A pantalla completa va la vista: solo el vídeo o, en modo teatro, también el chat (desktop.css).
   const view = useRef<HTMLDivElement>(null)
-  const surface = useRef<HTMLDivElement>(null)
+  const surface = usePlayerSurface(channel.login)
   // Cada pestaña suena por su cuenta (D48). Abierta sin verse, espera a que se mire (visibilidad.ts).
   const visible = usePageVisible()
   const seen = usePageSeen()
@@ -111,13 +114,15 @@ export const ChannelView = ({
   // retroceder lleva a ese VOD en el momento elegido, con «Ir al directo» para volver. Sin VOD público, no se puede
   // retroceder.
   const onAir = state.phase === "ready"
-  const rewind = useLiveArchive(channel.login, onAir)
+  const preparing = useVisiblePlayback(channel.login, onAir)
+  const rewind = useLiveArchive(channel.login, state.phase, preparing)
   const { archive } = rewind
   const archiveId = archive?.archiveId
-  // Además de su lista y sus datos, la lista ya descargada: solo en la extensión, que se la da a hls.js (vod-cache.ts).
+  // Para retroceder, adelantar la maestra y, si seguimos en el canal, la lista de la calidad inicial.
   useEffect(() => {
-    if (archiveId != null) prefetchVodMaster(archiveId)
-  }, [archiveId])
+    if (!preparing || archiveId == null) return undefined
+    return prepareRewind(archiveId, player.chosenQuality)
+  }, [archiveId, player.chosenQuality, preparing])
   // Un momento de la emisión (ms, en hora real), en el VOD.
   const openRewind = useCallback(
     (wallMs: number) => {
@@ -213,15 +218,14 @@ export const ChannelView = ({
   // biome-ignore lint/correctness/useExhaustiveDependencies: al cambiar de canal se cancela el clic pendiente.
   useEffect(() => cancelClick, [cancelClick, channel.login])
 
-  const position = lineup.findIndex((each) => each.login === channel.login)
-  const canStep = position >= 0 && lineup.length > 1
+  const { previous, next } = useChannelNeighbors(lineup, channel.login, preparing)
+  const canStep = previous !== undefined && next !== undefined
   const step = useCallback(
-    (delta: number) => {
-      if (!canStep) return
-      const next = lineup[(position + delta + lineup.length) % lineup.length]
-      if (next !== undefined) onOpen(next)
+    (delta: -1 | 1) => {
+      const target = delta === -1 ? previous : next
+      if (target !== undefined) onOpen(target)
     },
-    [canStep, lineup, onOpen, position],
+    [previous, next, onOpen],
   )
 
   const { toggleMuted } = player
@@ -301,6 +305,7 @@ export const ChannelView = ({
               <button
                 aria-label={t("Canal anterior")}
                 className="icon-button icon-button--light channel-step channel-step--prev"
+                data-live-login={previous.login}
                 onClick={() => step(-1)}
                 title={t("Canal anterior (↑)")}
                 type="button"
@@ -310,6 +315,7 @@ export const ChannelView = ({
               <button
                 aria-label={t("Canal siguiente")}
                 className="icon-button icon-button--light channel-step channel-step--next"
+                data-live-login={next.login}
                 onClick={() => step(1)}
                 title={t("Canal siguiente (↓)")}
                 type="button"

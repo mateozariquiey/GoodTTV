@@ -11,13 +11,25 @@ tres comparten el código que quita los anuncios, la cuenta y el chat.
 
 | App | Para qué | Estado |
 | --- | --- | --- |
-| [Navegador](#navegador) (`apps/navegador`) | Chrome, Chromium, Firefox y Zen, con ratón y teclado | 0.7.0 |
-| [Android](#android) (`apps/android`) | Teléfonos con Android 13 o posterior | 0.7.0, experimental |
-| [TV](#tv) (`apps/tv`) | Un mini PC Linux conectado a la TV, con un mando | 0.7.0, ya no se prueba en una TV y de momento no recibe funciones nuevas |
+| [Navegador](#navegador) (`apps/navegador`) | Chrome, Chromium, Firefox y Zen, con ratón y teclado | 0.7.1 |
+| [Android](#android) (`apps/android`) | Teléfonos con Android 13 o posterior | 0.7.1, experimental |
+| [TV](#tv) (`apps/tv`) | Un mini PC Linux conectado a la TV, con un mando | 0.7.1, ya no se prueba en una TV y de momento no recibe funciones nuevas |
 
 Las tres están en español y en inglés: siguen al sistema, y se puede cambiar en los ajustes.
 
 ![Extensión: un canal con los controles encima del vídeo, su ficha y el chat; a la izquierda, los seguidos en directo](docs/media/escritorio-canal.jpg)
+
+## Lo nuevo de la 0.7.1
+
+- **Menos espera en el navegador y en Android.** GoodTTV prepara los canales y las grabaciones que tienes
+  a la vista. Así puede mostrar la primera imagen antes al cambiar de canal, abrir una grabación o retroceder un directo.
+- **«Seguir viendo» conserva mejor tu posición.** Abrir un vídeo desde cero y salir enseguida mantiene el punto
+  anterior. Si tú eliges volver al principio, se guarda aunque la ficha siga cargando. Al reintentar una grabación
+  se mantiene la calidad elegida si sigue disponible.
+- **Saltos más precisos en Android.** Los botones de 10 segundos y la barra llevan al punto que pediste en la
+  grabación. También se guarda tu avance si pasas al minirreproductor mientras llega la ficha.
+- **«Últimos mensajes» en el chat del navegador.** Sube para leer a tu ritmo y pulsa el botón para volver al final.
+- La app de la TV lleva el mismo número de versión y sigue sin recibir funciones nuevas.
 
 ## Lo nuevo de la 0.7.0
 
@@ -136,12 +148,12 @@ Chrome y para Firefox.
 
 **Instalarla:** no está en las tiendas. Descárgala de las
 [releases](https://github.com/mateozariquiey/GoodTTV/releases).
-- **Zen** (y Firefox Developer Edition o Nightly), con `goodttv-0.7.0.xpi`: en `about:config`, pon
+- **Zen** (y Firefox Developer Edition o Nightly), con `goodttv-0.7.1.xpi`: en `about:config`, pon
   `xpinstall.signatures.required` a `false`. Después, en `about:addons`, menú del engranaje → «Instalar complemento
   desde archivo…».
 - **Firefox:** solo admite complementos sin firmar de forma temporal: `about:debugging` → «Este Firefox» → «Cargar
   complemento temporal…» y el `.xpi`. Se quita al cerrar Firefox.
-- **Chrome y Chromium,** también en Windows, con `goodttv-0.7.0-chrome.zip`:
+- **Chrome y Chromium,** también en Windows, con `goodttv-0.7.1-chrome.zip`:
   1. Descomprímelo en una carpeta que vayas a conservar.
   2. En `chrome://extensions`, activa el «Modo Desarrollador» (arriba a la derecha).
   3. Pulsa «Cargar descomprimida» y elige esa carpeta.
@@ -170,11 +182,11 @@ una esquina, deslizar hacia abajo sobre el vídeo vuelve atrás, y al salir de l
 Solo se ha probado en un teléfono (un Galaxy S25 Ultra con Android 17). Que el chat vaya a la par de la imagen se ha
 comprobado a ojo, sin medirlo.
 
-**Instalarla** (Android 13 o posterior): descarga `GoodTTV-0.7.0.apk` de la
-[release 0.7.0](https://github.com/mateozariquiey/GoodTTV/releases/tag/v0.7.0) en el teléfono y ábrelo. Android te pedirá permiso para
+**Instalarla** (Android 13 o posterior): descarga `GoodTTV-0.7.1.apk` de la
+[release 0.7.1](https://github.com/mateozariquiey/GoodTTV/releases/tag/v0.7.1) en el teléfono y ábrelo. Android te pedirá permiso para
 instalar apps desde el navegador o el gestor de archivos, y Play Protect puede avisar de que no conoce al
 desarrollador. Las versiones nuevas se instalan encima de la anterior y conservan la cuenta, porque van firmadas con la
-misma clave. Desde un ordenador, `adb install -r GoodTTV-0.7.0.apk` hace lo mismo. La huella SHA-256 del certificado de
+misma clave. Desde un ordenador, `adb install -r GoodTTV-0.7.1.apk` hace lo mismo. La huella SHA-256 del certificado de
 la firma es `38:CF:EA:F9:1C:2F:8C:C4:B8:35:27:11:BD:77:7F:56:0E:A8:D5:4F:87:37:C4:91:6C:B6:BA:C8:27:32:5A:D6` (la enseña `apksigner verify --print-certs`).
 
 Para compilarla hacen falta el SDK de Android y un JDK 21: lo explica [apps/android/README.md](apps/android/README.md).
@@ -220,7 +232,7 @@ x86_64) y ejecútalo; arranca a pantalla completa y necesita `libfuse2`. Para co
 ```bash
 bun install --frozen-lockfile
 bun run build && bun run start   # en una ventana, para probar
-bun run package:appimage         # apps/tv/dist/GoodTTV-0.7.0-x86_64.AppImage
+bun run package:appimage         # apps/tv/dist/GoodTTV-0.7.1-x86_64.AppImage
 ```
 
 ## El código

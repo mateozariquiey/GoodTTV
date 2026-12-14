@@ -38,6 +38,7 @@ import android.window.OnBackInvokedDispatcher
 import java.lang.ref.WeakReference
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
 // GoodTTV: una WebView a pantalla completa con la página de web/, que la app sirve desde los assets del APK (Paginas.kt):
@@ -218,6 +219,9 @@ class MainActivity : Activity() {
             }
         }
         abrir(intent, savedInstanceState?.getString(PAGINA))
+        // Arrancar el motor en segundo plano nada más pintar Inicio: elimina ~0,7-1,1 s de arranque frío de la
+        // segunda WebView al tocar el primer canal y adelanta las conexiones HTTP/2 a gql y usher.
+        web.post { if (!isFinishing && !isDestroyed) Motor.obtener(this, "/motor.html") }
     }
 
     // Si Android mata la app sin verse, al volver a ella sigue en la misma pantalla (con el canal, otra vez en marcha).
@@ -382,7 +386,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         if (actual?.get() === this) actual = null
         if (::reproductor.isInitialized) {
-            reproductor.soltar()
+            reproductor.destruir()
             unregisterReceiver(pausaPip)
             unregisterReceiver(pantalla)
             enderezar.disable()
@@ -473,11 +477,33 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun canalAlDirecto() = runOnUiThread { reproductor.alDirecto() }
 
-        // Precalentar el empalme de un canal (mientras se retrocede, para volver rápido al directo).
+        // Precalentar el empalme de un canal (al posar el dedo, abrir Inicio o retroceder).
         @JavascriptInterface
-        fun canalPrecalentar(canal: String, modo: String) {
+        fun canalPrecalentar(canal: String, modo: String, volver: Boolean) {
             if (!CANAL.matches(canal) || modo !in MODOS) return
-            runOnUiThread { Reproductor.precalentar(Motor.obtener(this@MainActivity, "/motor.html"), canal, modo) }
+            runOnUiThread {
+                reproductor.precalentar(
+                    Motor.obtener(this@MainActivity, "/motor.html"),
+                    canal,
+                    modo,
+                    volver,
+                )
+            }
+        }
+
+        // Precargar en un solo POST por lotes los tokens GQL de los primeros canales visibles en Inicio.
+        @JavascriptInterface
+        fun canalPrecargarTokens(canales: String) {
+            if (canales.isEmpty()) return
+            runOnUiThread {
+                Reproductor.precargarTokens(Motor.obtener(this@MainActivity, "/motor.html"), canales)
+            }
+        }
+
+        // Reabrir conexiones ociosas a gql, usher y listas al volver a Inicio.
+        @JavascriptInterface
+        fun motorConexiones() = runOnUiThread {
+            Reproductor.abrirConexiones(Motor.obtener(this@MainActivity, "/motor.html"))
         }
 
         // Un VOD (VOD-1), como un canal: debajo de la página, con su estado en «goodttv-reproductor» (con «vod»), y en la
@@ -504,11 +530,23 @@ class MainActivity : Activity() {
             return abierto
         }
 
+        // Precarga en RAM la lista maestra de usher y la lista de medios del VOD (REN-5) al ver un canal con emisión
+        // grabada o al tocar una tarjeta de vídeo, validando estrictamente con HttpUrl antes de abrir red.
+        @JavascriptInterface
+        fun vodPrecalentar(lista: String) {
+            if (!lista.startsWith(USHER_VOD)) return
+            val url = lista.toHttpUrlOrNull() ?: return
+            if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return
+            if (url.host != "usher.ttvnw.net" || !url.encodedPath.startsWith("/vod/")) return
+            val ancho = Reproductor.perfilRedVod(this@MainActivity)
+            RedCompartida.precargarVod(url, ListasVod(applicationContext, ancho))
+        }
+
         // «lista»: la maestra de usher (window.api.vods.playback), con su token; «desde», en segundos.
         @JavascriptInterface
-        fun vodAbrir(id: String, lista: String, desde: Double) = runOnUiThread {
+        fun vodAbrir(id: String, lista: String, desde: Double, reanudar: Boolean) = runOnUiThread {
             if (!VOD.matches(id) || !lista.startsWith(USHER_VOD) || !desde.isFinite() || desde < 0) return@runOnUiThread
-            reproductor.abrirVod(id, lista, (desde * 1000).toLong(), fondo = true)
+            reproductor.abrirVod(id, lista, (desde * 1000).toLong(), reanudar, fondo = true)
             caja.enPagina()
             barras()
             pip()

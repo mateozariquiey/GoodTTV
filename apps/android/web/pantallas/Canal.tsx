@@ -10,12 +10,14 @@ import {
   t,
   useBehind,
   useChannelDetails,
+  useChannelNeighbors,
   useChat,
   useFollowing,
   useIdioma,
   useLiveArchive,
   usePageVisible,
   useRecentChannel,
+  useVisiblePlayback,
 } from "@goodttv/interfaz"
 import {
   ArrowLeftIcon,
@@ -41,9 +43,12 @@ import {
   useDespierto,
   useHorizontal,
 } from "./controles"
+import { precargarCanales } from "./Inicio"
 import { type EstadoMedia3, useDeslizarParaVolver, useMandos, useMedia3 } from "./media3"
 import { atras, navigate } from "./rutas"
 import { ChannelVideos } from "./Videos"
+
+const prepararArchivo = (lista: string): void => android.vodPrecalentar(lista)
 
 // Un canal. En vertical, el vídeo arriba y debajo la ficha y, en pestañas, el chat y sus vídeos (COL-2); en horizontal,
 // el vídeo a pantalla completa y, si se pide, el chat al lado (estilos.css). Sin directo, el vídeo deja sitio a una
@@ -97,22 +102,29 @@ export const Canal = ({
   )
   // A recientes al abrirlo, y otra vez cuando se completan sus datos.
   useRecentChannel(details, estado.fase === "reproduciendo" && !estado.pausado)
-  // SEG-1: si sigues el canal. Al volver a la app (tras seguirlo en twitch.tv), se mira otra vez.
-  const following = useFollowing(details.userId, signedIn)
 
   // Cuánto va por detrás de un espectador normal de Twitch; el chat se retrasa lo mismo, para ir a la par de la imagen
   // (como en la extensión; comprobarlo es AND-4). Mientras no se sabe, el chat espera.
   const behind = useBehind(latency)
   const { fase } = estado
   const enDirecto = fase === "reproduciendo"
+  // SEG-1: si sigues el canal. Se aplaza solo mientras carga el vídeo para no competir con el primer fragmento en 3G/4G,
+  // pero sí consulta en cuanto reproduce o termina sin vídeo (p. ej. canal apagado).
+  const following = useFollowing(details.userId, signedIn && fase !== "cargando")
   const chatDelay = useCallback(
     () => chatDelayOf(latency.current, fase !== "sin-directo" && fase !== "error"),
     [latency, fase],
   )
 
   // DVR-1: la emisión en curso y el VOD que la graba (live-archive.ts). Sin VOD público, solo se retrocede lo que cabe en
-  // la lista.
-  const rewind = useLiveArchive(channel.login, enDirecto)
+  // la lista. Si se ha cambiado de canal o se ha ocultado la app mientras llegaba la URL, no descargar las listas.
+  const visible = useVisiblePlayback(channel.login, enDirecto)
+  const rewind = useLiveArchive(
+    channel.login,
+    enDirecto ? "ready" : fase === "sin-directo" ? "offline" : "loading",
+    visible,
+    prepararArchivo,
+  )
   const { archive } = rewind
   // Un momento de la emisión (ms, en hora real), en el VOD. Sin dejar el canal en el historial: retroceder es seguir
   // viendo lo mismo, y Atrás vuelve a donde se estaba antes.
@@ -179,14 +191,12 @@ export const Canal = ({
     else setPestana(chatVisible ? "videos" : "chat")
     despertar()
   }
-  // Las flechas de los lados: el canal anterior y el siguiente de la lista, dando la vuelta al llegar al final.
-  const position = lineup.findIndex((each) => each.login === channel.login)
-  const vecino = (delta: number): Channel | undefined =>
-    position < 0 || lineup.length < 2
-      ? undefined
-      : lineup[(position + delta + lineup.length) % lineup.length]
-  const anterior = vecino(-1)
-  const siguiente = vecino(1)
+  const { previous: anterior, next: siguiente } = useChannelNeighbors(
+    lineup,
+    channel.login,
+    visible,
+    precargarCanales,
+  )
 
   // La flecha: en horizontal, a vertical (como Atrás, MainActivity); en vertical, fuera del canal (sigue en la esquina).
   const back = (): void => {
@@ -270,6 +280,7 @@ export const Canal = ({
                       onStep(anterior)
                       despertar()
                     }}
+                    data-live-login={anterior.login}
                     type="button"
                   >
                     <CaretLeftIcon weight="bold" />
@@ -302,6 +313,7 @@ export const Canal = ({
                       onStep(siguiente)
                       despertar()
                     }}
+                    data-live-login={siguiente.login}
                     type="button"
                   >
                     <CaretRightIcon weight="bold" />

@@ -8,6 +8,8 @@ const fakeEmpalme = (channel: string, vod: string | null = null): DirectoEmpalme
   knowsVodUrl: (url) => url === vod,
   lastPublished: () => 1,
   liveSegmentDuration: () => 2,
+  prepareSegment: vi.fn(),
+  standby: vi.fn(),
   newVisit: () => undefined,
   playlist: () => `#EXTM3U\n#${channel}\n`,
   start: async () => undefined,

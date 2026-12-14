@@ -126,6 +126,100 @@ describe("chat de escritorio abajo del todo", () => {
     frame()
     expect(list.scrollTop).toBe(1080)
   })
+
+  it("un emote que queda bajo el ratón quieto, al bajar la lista, no la retiene; si el ratón va a él, sí", () => {
+    const list = mount()
+    const emote = list.querySelector(".emote")
+    const text = list.querySelector("li")
+    if (emote === null || text === null) throw new Error("sin mensajes")
+    const over = (element: Element, clientX: number): void => {
+      act(() => {
+        element.dispatchEvent(
+          new MouseEvent("pointerover", { bubbles: true, clientX, clientY: 50 }),
+        )
+      })
+    }
+    over(text, 40)
+    over(emote, 40) // el mismo punto: se ha movido la lista, no el ratón
+    expect(document.querySelector(".emote-tip")).toBeNull()
+    height = 1052
+    act(() => resized?.())
+    frame()
+    expect(list.scrollTop).toBe(1052)
+    over(text, 40)
+    over(emote, 44)
+    expect(document.querySelector(".emote-tip")).not.toBeNull()
+    height = 1080
+    act(() => resized?.())
+    frame()
+    expect(list.scrollTop).toBe(1052)
+  })
+
+  it("al subir a leer ofrece volver a los últimos mensajes; el botón baja y la lista los sigue otra vez", () => {
+    const list = mount()
+    expect(list.querySelector(".chat__latest")).toBeNull()
+    list.scrollTop = 200
+    act(() => {
+      list.dispatchEvent(new Event("scroll"))
+    })
+    const button = list.querySelector<HTMLButtonElement>(".chat__latest button")
+    expect(button?.textContent).toContain("Últimos mensajes")
+    act(() => button?.click())
+    expect(list.scrollTop).toBe(1000)
+    expect(list.querySelector(".chat__latest")).toBeNull()
+    height = 1052
+    act(() => resized?.())
+    frame()
+    expect(list.scrollTop).toBe(1052)
+  })
+
+  it("al volver abajo a mano, el botón se va", () => {
+    const list = mount()
+    list.scrollTop = 200
+    act(() => {
+      list.dispatchEvent(new Event("scroll"))
+    })
+    expect(list.querySelector(".chat__latest")).not.toBeNull()
+    list.scrollTop = 690 // a 10 px del final (1000 de alto, 300 a la vista)
+    act(() => {
+      list.dispatchEvent(new Event("scroll"))
+    })
+    expect(list.querySelector(".chat__latest")).toBeNull()
+  })
+
+  it("con el ratón en un emote no sale el botón; con la rueda sí, si la lista se ha quedado atrás", () => {
+    const list = mount()
+    const emote = list.querySelector(".emote")
+    if (emote === null) throw new Error("sin emote")
+    act(() => {
+      emote.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }))
+    })
+    height = 1400 // llegan mensajes y la lista, retenida, no baja: se queda a 100 px del final
+    act(() => resized?.())
+    frame()
+    expect(list.scrollTop).toBe(1000)
+    expect(list.querySelector(".chat__latest")).toBeNull()
+    act(() => {
+      emote.dispatchEvent(new WheelEvent("wheel", { bubbles: true }))
+    })
+    expect(list.querySelector(".chat__latest")).not.toBeNull()
+  })
+
+  it("una rueda que no mueve la lista, con el ratón en un emote, no la deja sin seguir los mensajes", () => {
+    const list = mount()
+    const emote = list.querySelector(".emote")
+    if (emote === null) throw new Error("sin emote")
+    list.scrollTop = 700 // abajo del todo
+    act(() => {
+      emote.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }))
+      emote.dispatchEvent(new WheelEvent("wheel", { bubbles: true })) // hacia abajo: no hay desplazamiento que avise
+    })
+    expect(list.querySelector(".chat__latest")).toBeNull()
+    height = 1052
+    act(() => resized?.())
+    frame()
+    expect(list.scrollTop).toBe(1052)
+  })
 })
 
 describe("escribir en el chat (CHAT-1)", () => {

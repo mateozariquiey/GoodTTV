@@ -27,12 +27,22 @@ const comments = vi.fn(everyTwoSeconds)
 
 let root: Root | undefined
 let view: ChatView | undefined
-const Chat = ({ time }: { readonly time: number }) => {
-  view = useReplayChat("2904365699", "83232866", time, true)
+type Options = {
+  readonly videoId?: string
+  readonly enabled?: boolean
+  readonly startup?: Parameters<typeof useReplayChat>[4]
+}
+const Chat = ({
+  time,
+  enabled = true,
+  startup,
+  videoId = "2904365699",
+}: Options & { readonly time: number }) => {
+  view = useReplayChat(videoId, "83232866", time, enabled, startup)
   return null
 }
-const render = async (time: number): Promise<void> => {
-  await act(async () => root?.render(createElement(Chat, { time })))
+const render = async (time: number, options: Options = {}): Promise<void> => {
+  await act(async () => root?.render(createElement(Chat, { time, ...options })))
   await act(async () => {
     await Promise.resolve()
   })
@@ -45,8 +55,62 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root?.unmount())
+  vi.useRealTimers()
   comments.mockClear()
   vi.unstubAllGlobals()
+})
+
+describe("prioridad del vídeo con poco ancho de banda", () => {
+  const starting = { startup: { loading: true } }
+  const little = { startup: { ahead: 1.5, loading: false } }
+  const advance = async (ms: number) => {
+    await act(async () => vi.advanceTimersByTimeAsync(ms))
+  }
+
+  it("muestra que está conectando y consulta el punto actual en cuanto hay margen", async () => {
+    vi.useFakeTimers()
+    await render(600, starting)
+    expect(view?.status).toBe("connecting")
+    await advance(2000)
+    await render(600, little)
+    await advance(1500)
+    expect(comments).not.toHaveBeenCalled()
+    await render(602, { startup: { ahead: 5, loading: false } })
+    expect(comments.mock.calls[0]?.[0].offset).toBe(582)
+    expect(view?.status).toBe("connected")
+    await render(3600, little)
+    expect(comments.mock.calls.at(-1)?.[0].offset).toBe(3580)
+  })
+
+  it("el búfer no reinicia el plazo en cada actualización, aunque el vídeo se pause", async () => {
+    vi.useFakeTimers()
+    await render(600, little)
+    await advance(2500)
+    await render(601, { startup: { ahead: 4, loading: false } })
+    await advance(500)
+    expect(comments.mock.calls[0]?.[0].offset).toBe(581)
+  })
+
+  it("al cambiar de vídeo no reutiliza la espera ni los mensajes anteriores", async () => {
+    vi.useFakeTimers()
+    await render(600, starting)
+    await advance(11_500)
+    await render(90, { ...starting, videoId: "123" })
+    await advance(1000)
+    expect(comments).not.toHaveBeenCalled()
+    await render(90, { videoId: "123" })
+    expect(comments.mock.calls[0]?.[0]).toMatchObject({ videoId: "123", offset: 70 })
+  })
+
+  it("con el arranque bloqueado deja leer el chat, salvo que esté oculto", async () => {
+    vi.useFakeTimers()
+    await render(600, { ...starting, enabled: false })
+    await advance(12_000)
+    expect(comments).not.toHaveBeenCalled()
+    await render(600, starting)
+    await advance(12_000)
+    expect(comments).toHaveBeenCalledOnce()
+  })
 })
 
 describe("el chat de un VOD", () => {
@@ -94,5 +158,85 @@ describe("el chat de un VOD", () => {
     expect(((view?.messages ?? []) as readonly ReplayMessage[])[0]?.offset).toBeGreaterThanOrEqual(
       3576,
     )
+  })
+
+  it("recorta en tandas, conserva dos minutos de retroceso y vuelve a pedir lo descartado", async () => {
+    // Páginas desordenadas con dos mensajes repetidos entre ellas.
+    comments.mockImplementation(async ({ offset }) =>
+      Array.from({ length: 50 }, (_, index) => at(Math.max(0, offset - 2) + index)).reverse(),
+    )
+    const expectRange = (first: number, last: number) => {
+      expect(view?.messages.map((message) => message.id)).toEqual(
+        Array.from({ length: last - first + 1 }, (_, index) => `m${first + index}`),
+      )
+    }
+    for (let second = 0; second <= 590; second += 10) await render(second)
+    await render(599)
+    expectRange(400, 599)
+    await render(600)
+    expectRange(450, 600)
+    const calls = comments.mock.calls.length
+    await render(480)
+    expectRange(300, 480)
+    await render(600)
+    expectRange(450, 600)
+    expect(comments).toHaveBeenCalledTimes(calls)
+
+    await render(60)
+    expect(comments.mock.calls[calls]?.[0].offset).toBe(40)
+    expectRange(38, 60)
+  })
+
+  it("en pausa no avanza y con el chat oculto espera a que se vuelva a ver", async () => {
+    await render(600)
+    const messages = view?.messages
+    await render(600)
+    expect(view?.messages).toBe(messages)
+    await render(620, { enabled: false })
+    expect(view?.status).toBe("off")
+    expect(comments).toHaveBeenCalledTimes(1)
+    await render(620)
+    expect(comments.mock.calls.at(-1)?.[0].offset).toBe(675)
+    expect(view?.messages.at(-1)?.id).toBe("m620")
+  })
+
+  it("muestra juntos los mensajes del mismo instante, también si se solapan dos páginas", async () => {
+    const another = { ...at(600.5), id: "otro" }
+    comments.mockResolvedValueOnce([at(600), at(600.5)])
+    comments.mockResolvedValueOnce([at(700), at(600.5), another])
+    await render(600)
+    expect(view?.messages.map((message) => message.id)).toEqual(["m600"])
+    await render(600.5)
+    expect(view?.messages.map((message) => message.id)).toEqual(["m600", "m600.5", "otro"])
+    await render(600.49)
+    expect(view?.messages.map((message) => message.id)).toEqual(["m600"])
+    expect(comments).toHaveBeenCalledTimes(2)
+  })
+
+  it("al cambiar de vídeo empieza en su posición e ignora la página tardía del anterior", async () => {
+    await render(600)
+    let finish: (messages: ReplayMessage[]) => void = () => undefined
+    comments.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    await render(620)
+    await render(620, { videoId: "2" })
+    expect(comments.mock.calls[2]?.[0]).toMatchObject({ offset: 600, videoId: "2" })
+    const messages = view?.messages
+    expect(messages?.at(-1)?.id).toBe("m620")
+    await act(async () => finish([at(619)]))
+    expect(view?.messages).toBe(messages)
+  })
+
+  it("el fallo del vídeo anterior no retrasa la petición del nuevo", async () => {
+    comments.mockRejectedValueOnce(new Error("sin red"))
+    await render(600)
+    expect(view?.status).toBe("error")
+    await render(600, { videoId: "2" })
+    expect(view?.status).toBe("connected")
+    expect(view?.messages.at(-1)?.id).toBe("m600")
   })
 })

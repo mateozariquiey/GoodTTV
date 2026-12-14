@@ -1,10 +1,13 @@
 import type { Preferences, VideoDetail } from "@goodttv/contratos"
 import {
+  constrainedConnection,
   formatAgo,
   formatClock,
   formatViewers,
   idiomaActual,
+  networkInfo,
   t,
+  useLiveReturn,
   useReplayChat,
   useResumedNotice,
   useStoryboard,
@@ -34,7 +37,13 @@ import {
   useDespierto,
   useHorizontal,
 } from "./controles"
-import { seguirVod, useDeslizarParaVolver, useMandos, useMedia3Vod, vodDeCanal } from "./media3"
+import {
+  recibirFichaVod,
+  seguirVod,
+  useDeslizarParaVolver,
+  useMandos,
+  useMedia3Vod,
+} from "./media3"
 import { atras, navigate, routeHash } from "./rutas"
 import { ChannelVideos } from "./Videos"
 
@@ -45,7 +54,7 @@ import { ChannelVideos } from "./Videos"
 // al principio. Retrocediendo un directo (DVR-1, «live»), sin guardar por dónde va y con «Ir al directo».
 
 const VELOCIDADES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const PRECALENTAR_MS = 20_000 // retrocediendo un directo, su empalme se mantiene caliente para volver rápido
+const prepararVuelta = (canal: string, modo: string) => android.canalPrecalentar(canal, modo, true)
 const velocidadDe = (valor: number): string => valor.toLocaleString(idiomaActual())
 
 type Props = {
@@ -63,14 +72,10 @@ export const Vod = ({ at, id, live, preferences }: Props) => {
 
   // Los datos del vídeo (título, canal, miniaturas, chat), a la vez que su lista (useMedia3Vod). Retrocediendo un
   // directo, ya pedidos al ver el canal (vod-cache.ts).
-  const { load: loaded, retry: reintentarDatos } = useVodDetail(id)
+  // Retroceder un directo cuenta para los minutos del canal, pero no para el historial.
+  useEffect(() => seguirVod(id, live === undefined), [id, live])
+  const { load: loaded, retry: reintentarDatos } = useVodDetail(id, recibirFichaVod)
   const video = loaded.kind === "ready" ? loaded.video : null
-  // Por dónde va, también en la esquina; retrocediendo un directo, no: no es un vídeo a medias. Los minutos, sí cuentan
-  // para su canal.
-  useEffect(() => seguirVod(live === undefined ? video : null), [live, video])
-  useEffect(() => {
-    if (video !== null) vodDeCanal(video)
-  }, [video])
   // En los mandos del sistema, el título del vídeo y su canal, con su foto. Solo los de este: al pasar de un VOD a otro,
   // el primer render ya trae el id nuevo con los datos del anterior.
   const deEste = video?.id === id ? video : null
@@ -88,19 +93,24 @@ export const Vod = ({ at, id, live, preferences }: Props) => {
   const goLive = useCallback(() => {
     if (live !== undefined) navigate({ login: live, view: "channel" }, true)
   }, [live])
-  useEffect(() => {
-    if (live === undefined) return undefined
-    const ping = (): void => android.canalPrecalentar(live, latencyMode)
-    ping()
-    const timer = setInterval(ping, PRECALENTAR_MS)
-    return () => clearInterval(timer)
-  }, [latencyMode, live])
+  useLiveReturn(live, latencyMode, prepararVuelta)
 
   const horizontal = useHorizontal()
   const [chatHorizontal, setChatHorizontal] = useChatHorizontal()
   const [pestana, setPestana] = useState<Pestana>(preferences.chatVisible ? "chat" : "videos")
   const chatVisible = horizontal ? chatHorizontal : pestana === "chat"
-  const chat = useReplayChat(video?.id, video?.owner.id, estado.posicion, chatVisible)
+  // En datos móviles la WebView puede seguir indicando 10 Mb/s incluso con menos de 2.
+  // Media3 ya trae margen al empezar y «Más vídeos» solo se pide si se abre su pestaña.
+  const loading = estado.fase === "cargando"
+  const chat = useReplayChat(
+    deEste?.id,
+    deEste?.owner.id,
+    estado.posicion,
+    chatVisible,
+    loading && (constrainedConnection() || networkInfo()?.type === "cellular")
+      ? { loading }
+      : undefined,
+  )
 
   const { despertar, despierto, dormir } = useDespierto()
   const [hoja, setHoja] = useState<"velocidad" | "calidad" | null>(null)
@@ -146,14 +156,14 @@ export const Vod = ({ at, id, live, preferences }: Props) => {
         ref={stage}
       >
         {estado.fase === "cargando" ||
-        loaded.kind === "loading" ||
+        (estado.fase !== "reproduciendo" && loaded.kind === "loading") ||
         (reproduciendo && estado.esperando && !estado.pausado && !showControls) ? (
           <div aria-label={t("Cargando")} className="girando" role="status" />
         ) : estado.fase === "reconectando" || estado.fase === "sin-red" ? (
           <AvisoReconexion fase={estado.fase} />
         ) : estado.fase === "error" ||
           estado.fase === "solo-suscriptores" ||
-          loaded.kind !== "ready" ? (
+          loaded.kind === "missing" ? (
           <div className="escenario__aviso" role="alert">
             <p>
               {loaded.kind === "missing"
@@ -336,6 +346,14 @@ export const Vod = ({ at, id, live, preferences }: Props) => {
         </div>
       </div>
       <div className="canal__lado">
+        {loaded.kind === "error" && reproduciendo ? (
+          <div className="ficha" role="status">
+            {t("No se pudieron cargar los datos del vídeo.")}
+            <button type="button" className="boton" onClick={reintentarDatos}>
+              {t("Reintentar")}
+            </button>
+          </div>
+        ) : null}
         {horizontal || video === null ? null : <Ficha video={video} />}
         {horizontal || video === null ? null : (
           <Pestanas elegida={pestana} onElegir={setPestana} videos={t("Más vídeos")} />

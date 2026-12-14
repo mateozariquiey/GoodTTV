@@ -1,8 +1,11 @@
 import type { LatencyMode } from "@goodttv/contratos"
-import Hls from "hls.js"
+import Hls, { FetchLoader, type Fragment, type Level } from "hls.js"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { usePlatform } from "../platform"
+import { alignBufferedEnd, LiveAbrController, watchCell } from "./live-abr"
 import { chooseQuality, chosenLiveQuality } from "./live-quality"
+import { startLive } from "./live-start"
+import { initialAbrHint } from "./prewarm"
 import { aheadOf, nextMediaRecovery, playedMeter, STUCK_WATCH, watchStuck } from "./stuck"
 import { chooseVolume, chosenVolume, type Volume } from "./volume"
 
@@ -80,12 +83,22 @@ const streamQuery = (
   mode: LatencyMode,
   visit: string,
   hueco: number,
+  extra: Readonly<Record<string, string>> = {},
 ): string => {
-  const query = new URLSearchParams({ modo: mode, visita: visit })
+  const query = new URLSearchParams({ modo: mode, visita: visit, ...extra })
   if (quality !== null) query.set("q", quality)
   if (hueco > 0) query.set("hueco", String(hueco))
   return `?${query}`
 }
+
+const qualityHeight = (quality: string | undefined | null) =>
+  Number(quality?.match(/x(\d+)@/)?.[1] ?? 0)
+
+const levelQualityId = (width: number, height: number, frameRate: number): string =>
+  `${width}x${height}@${Math.round(frameRate > 0 ? frameRate : 30)}`
+
+const levelQualityLabel = (height: number, frameRate: number): string =>
+  frameRate > 0 ? `${height}p${Math.round(frameRate)}` : `${height}p`
 
 const readInfo = async (
   login: string,
@@ -125,6 +138,7 @@ type PlayerOwner = {
 type PlayerVisit = {
   readonly channel: string
   readonly destroy: () => void
+  readonly setCell: (inCell: boolean) => void
   readonly hueco: number
   readonly mode: LatencyMode
   owner: PlayerOwner
@@ -196,6 +210,7 @@ export const useHlsPlayer = (
       waiting.delete(channel)
       const { video } = kept.visit
       element.replaceChildren(video)
+      kept.visit.setCell(inCell)
       kept.visit.owner = {
         element,
         latency,
@@ -285,6 +300,7 @@ export const useHlsPlayer = (
     video.volume = sound.volume
     videoRef.current = video
     element.replaceChildren(video)
+    let stopWatchingCell: (() => void) | undefined
     const visit: PlayerVisit = {
       channel,
       destroy: () => {
@@ -294,6 +310,7 @@ export const useHlsPlayer = (
         if (catchup !== undefined) clearInterval(catchup)
         if (endWatch !== undefined) clearInterval(endWatch)
         visit.owner.seeker.current = null
+        stopWatchingCell?.()
         hls?.destroy()
         video.pause()
         video.removeAttribute("src")
@@ -304,6 +321,11 @@ export const useHlsPlayer = (
       mode,
       owner: { element, latency, patch, seeker, setPictureInPicture, setRewound, setState },
       quality,
+      setCell: (cell) => {
+        stopWatchingCell?.()
+        stopWatchingCell =
+          cell && quality === null && hls !== undefined ? watchCell(hls, video) : undefined
+      },
       video,
     }
     visitNow.current = visit
@@ -362,279 +384,412 @@ export const useHlsPlayer = (
 
     latency.current = null
     const visitId = crypto.randomUUID().replaceAll("-", "")
-    readInfo(channel, quality, mode, visitId, hueco, abort.signal)
-      .then((info) => {
-        if (!active) return
-        if (info.offline) {
-          visit.owner.patch({ phase: "offline", playing: false })
+    const isAbr = quality === null
+    const cell = inCell && isAbr ? video.getBoundingClientRect() : null
+    const side =
+      cell === null ? undefined : Math.max(cell.width, cell.height) * (window.devicePixelRatio || 1)
+    const abr = isAbr ? initialAbrHint(side) : null
+    let segmentDuration = 2
+    let target = mode === "sin-paradas" ? NO_STOP_TARGET : SYNC_SEGMENTS * segmentDuration
+    let maxLatency = target + (mode === "directo" ? LIVE_MAX_BEHIND : MAX_BEHIND)
+    let requestedQuality: string | null = quality
+    const heights = { manual: qualityHeight(quality), playing: 0 }
+
+    const player = new Hls({
+      // Arrancamos manualmente al parsear la lista: en ABR fijamos startLevel = firstLevel (la variante q0 ya abierta y
+      // precargada) para que la latencia de GQL+usher en master.m3u8 no engañe al estimador TTFB de hls.js ni provoque un
+      // cambio de calidad antes del primer fotograma; en calidad fija entramos en «edge - target» al llegar la lista.
+      autoStartLoad: false,
+      ...(abr === null
+        ? {}
+        : {
+            abrController: LiveAbrController,
+            abrBandWidthFactor: 0.85,
+            abrBandWidthUpFactor: 0.75,
+            abrEwmaDefaultEstimate: abr.bps,
+            abrEwmaFastLive: 1.5,
+            abrEwmaSlowLive: 3.0,
+            // Sin prueba inicial en la variante más baja: arrancamos directamente en la variante q0 ya precargada.
+            testBandwidth: false,
+          }),
+      // Lo ya visto se suelta a los 30 s, como en los VOD. Sin límite (hls.js lo trae en Infinity), el navegador
+      // guardaba hasta ~200 s por reproductor: unos 160 MB de más con un canal a 1080p60 y 630 MB con cuatro
+      // (D52). Retroceder más de 30 s vuelve a pedir esos fragmentos a Twitch, y tarda lo mismo.
+      backBufferLength: 30,
+      // Sin subtítulos ni pistas de metadatos (la interfaz no los usa): hls.js crearía pistas data: que la
+      // CSP bloquea.
+      enableCEA708Captions: false,
+      enableDateRangeMetadataCues: false,
+      enableEmsgMetadataCues: false,
+      enableID3MetadataCues: false,
+      enableWebVTT: false,
+      renderTextTracksNatively: false,
+      // El directo retiene cada petición de la lista hasta 20 s, hasta que haya un fragmento nuevo (BLOCK_MS en
+      // @goodttv/sin-anuncios): se espera algo más antes de darla por perdida.
+      playlistLoadPolicy: {
+        default: {
+          errorRetry: { maxNumRetry: 60, maxRetryDelayMs: 8000, retryDelayMs: 1000 },
+          maxLoadTimeMs: 30_000,
+          maxTimeToFirstByteMs: 25_000,
+          timeoutRetry: { maxNumRetry: 60, maxRetryDelayMs: 0, retryDelayMs: 0 },
+        },
+      },
+      liveMaxLatencyDuration: maxLatency,
+      liveSyncDuration: target,
+      liveSyncOnStallIncrease: 0,
+      manifestLoadingMaxRetry: 60,
+      manifestLoadingRetryDelay: 1000,
+      // Cada fragmento se añade al vídeo a medida que llega. El último de Twitch (PREFETCH) se descarga mientras
+      // se codifica, durante unos 2 s: sin esto el búfer solo crecía al completarse cada fragmento.
+      progressive: true,
+      // El primer fragmento se pide sin esperar a que el <video> tenga listo su MediaSource.
+      startFragPrefetch: true,
+      ...platformHls,
+    })
+    hls = player
+    visit.setCell(inCell)
+    if (platformHls.loader === FetchLoader)
+      startLive(player, video, heights, mode === "sin-paradas")
+    let startedAbrLoad = false
+    player.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+      if (isAbr && data.levels.length > 0) {
+        const qualities = data.levels
+          .filter((lvl) => lvl.width > 0 && lvl.height > 0)
+          .map((lvl) => ({
+            id: levelQualityId(lvl.width, lvl.height, lvl.frameRate),
+            label: levelQualityLabel(lvl.height, lvl.frameRate),
+          }))
+          .reverse()
+        if (qualities.length > 0) visit.owner.patch({ qualities })
+        startedAbrLoad = true
+        player.startLevel = data.firstLevel
+        player.startLoad(-1)
+      }
+      start()
+    })
+    if (isAbr) {
+      // Cambiar de calidad descarta la lista anterior. Una actualización puede anunciar a la vez
+      // el último trozo del VOD y el primer directo. Esperamos a tener ese directo en el búfer:
+      // soltar el nivel solo por verlo en la lista se saltaba hasta diez segundos de la emisión.
+      let lastFill = -1
+      let fillLevel: Level | undefined
+      let filling = false
+      let buffered: Fragment | undefined
+      const resumeAuto = () => {
+        if (!filling) return
+        filling = false
+        player.loadLevel = -1
+      }
+      player.on(Hls.Events.LEVEL_UPDATED, (_, { details, level }) => {
+        if (buffered && details.live && level !== buffered.level)
+          alignBufferedEnd(buffered, details, player.mainForwardBufferInfo?.end)
+        let last = -1
+        for (const frag of details.fragments) {
+          if (frag.url.includes("/stream/vod")) last = frag.sn
+        }
+        if (last === -1) return resumeAuto()
+        if (last <= lastFill) return
+        lastFill = last
+        fillLevel = player.levels[level]
+        // Al alternar fragmentos de 10 s del VOD y de 2 s del directo, contar los que
+        // faltan en una lista antigua situaría el siguiente por detrás de la imagen.
+        // Que hls.js alinee la otra calidad con la que está sonando al volver al directo.
+        for (const other of player.levels) {
+          if (other.details?.live && other.details !== details) delete other.details
+        }
+        if (!filling) player.loadLevel = level
+        filling = true
+      })
+      player.on(Hls.Events.FRAG_BUFFERED, (_, { frag }) => {
+        if (frag.type !== "main" || typeof frag.sn !== "number" || frag.gap || frag.stats.aborted)
           return
+        buffered = frag
+        // La variante del relleno también quedará desfasada al dejar de usarse.
+        // Soltarla cuando ya haya un fragmento del directo en la nueva calidad.
+        if (
+          fillLevel &&
+          frag.sn > lastFill &&
+          frag.level === player.loadLevel &&
+          player.levels[frag.level] !== fillLevel
+        ) {
+          delete fillLevel.details
+          fillLevel = undefined
         }
-        visit.owner.patch({
-          qualities: info.qualities,
-          quality: info.playing ?? info.quality ?? "auto",
-        })
-        const segmentTarget = SYNC_SEGMENTS * (info.segmentDuration ?? 2)
-        const target =
-          mode === "sin-paradas"
-            ? Math.max(NO_STOP_TARGET, segmentTarget)
-            : info.filling
-              ? Math.max(VOD_START_TARGET, segmentTarget)
-              : segmentTarget
-        const maxLatency = target + (mode === "directo" ? LIVE_MAX_BEHIND : MAX_BEHIND)
-        const player = new Hls({
-          autoStartLoad: false, // empieza a cargar en el objetivo (LEVEL_LOADED, abajo)
-          // Lo ya visto se suelta a los 30 s, como en los VOD. Sin límite (hls.js lo trae en Infinity), el navegador
-          // guardaba hasta ~200 s por reproductor: unos 160 MB de más con un canal a 1080p60 y 630 MB con cuatro
-          // (D52). Retroceder más de 30 s vuelve a pedir esos fragmentos a Twitch, y tarda lo mismo.
-          backBufferLength: 30,
-          // Sin subtítulos ni pistas de metadatos (la interfaz no los usa): hls.js crearía pistas data: que la
-          // CSP bloquea.
-          enableCEA708Captions: false,
-          enableDateRangeMetadataCues: false,
-          enableEmsgMetadataCues: false,
-          enableID3MetadataCues: false,
-          enableWebVTT: false,
-          renderTextTracksNatively: false,
-          // El directo retiene cada petición de la lista hasta 20 s, hasta que haya un fragmento nuevo (BLOCK_MS en
-          // @goodttv/sin-anuncios): se espera algo más antes de darla por perdida.
-          playlistLoadPolicy: {
-            default: {
-              errorRetry: { maxNumRetry: 60, maxRetryDelayMs: 8000, retryDelayMs: 1000 },
-              maxLoadTimeMs: 30_000,
-              maxTimeToFirstByteMs: 25_000,
-              timeoutRetry: { maxNumRetry: 60, maxRetryDelayMs: 0, retryDelayMs: 0 },
-            },
-          },
-          liveMaxLatencyDuration: maxLatency,
-          liveSyncDuration: target,
-          liveSyncOnStallIncrease: 0,
-          manifestLoadingMaxRetry: 60,
-          manifestLoadingRetryDelay: 1000,
-          // Cada fragmento se añade al vídeo a medida que llega. El último de Twitch (PREFETCH) se descarga mientras
-          // se codifica, durante unos 2 s: sin esto el búfer solo crecía al completarse cada fragmento. También con
-          // fMP4 (EXT-X-MAP, los canales con Enhanced Broadcasting) desde hls.js 1.7.4: hasta la 1.7.3, cada trozo
-          // que llegaba se ponía encima de lo anterior (hls.js#8058), y en fMP4 se cargaba fragmento a fragmento con
-          // 3 fragmentos de margen (REN-4).
-          progressive: true,
-          // El primer fragmento se pide sin esperar a que el <video> tenga listo su MediaSource.
-          startFragPrefetch: true,
-          ...platformHls,
-        })
-        hls = player
-        player.on(Hls.Events.MANIFEST_PARSED, start)
-        // Arranque justo en el objetivo, a «target» s del final de la lista. Por su cuenta, hls.js no empieza más cerca
-        // del final que TARGETDURATION, y con relleno la lista declara 13 s (los trozos del VOD): empezaría al
-        // principio de la lista, más atrás de lo pedido, y luego aceleraría (1,05× descarta fotogramas).
-        player.once(Hls.Events.LEVEL_LOADED, (_event, data) => {
-          player.startLoad(Math.max(0, data.details.edge - target))
-        })
-        // Pausar es retroceder (DVR-1): al reanudar, lo que se ha quedado atrás no es margen que sobre. Se conserva como
-        // lo retrocedido, con «Ir al directo» para volver, en vez de saltárselo. En el modo directo, no: va lo más cerca
-        // posible del directo, y pasados LIVE_MAX_BEHIND s hls.js ya salta solo. Tampoco sin «Ir al directo» (la TV):
-        // se quedaría atrás para siempre. Ni una pausa de un instante (pulsar dos veces): no es retroceder.
-        let pausedAt: number | null = null
-        let pausedFor = 0 // s que duró la pausa más larga desde que lo miró el intervalo
-        video.addEventListener("pause", () => {
-          pausedAt = performance.now()
-        })
-        video.addEventListener("playing", () => {
-          if (pausedAt !== null)
-            pausedFor = Math.max(pausedFor, (performance.now() - pausedAt) / 1000)
-          pausedAt = null
-        })
-        // Los errores fatales de medios se recuperan unas pocas veces seguidas, no para siempre (stuck.ts).
-        let recoveries = 0
-        let watch = STUCK_WATCH // lo que lleva visto el vigilante (endWatch, abajo)
-        player.on(Hls.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return
-          // Con lo reproducido hasta este momento, no hasta la última vuelta del vigilante.
-          const recovery =
-            data.type === Hls.ErrorTypes.MEDIA_ERROR
-              ? nextMediaRecovery(recoveries, watch.advancedMs + playedSince() * 1000)
-              : null
-          if (recovery !== null) {
-            recoveries = recovery
-            watch = { ...watch, advancedMs: 0 }
-            // Al darlo por fatal, hls.js ya ha parado la carga, y recoverMediaError solo vuelve a conectar el <video>
-            // (sin autoStartLoad no la reanuda): se reanuda aquí, donde iba.
-            const time = video.currentTime
-            player.recoverMediaError()
-            player.startLoad(time > 0 ? time : -1)
-          } else if (active) finish("error")
-        })
-        // Si la emisión termina con el canal abierto, la lista se queda como estaba, sin error, y hls.js seguiría
-        // esperando: parado STALL_MS y sin pausa, se pregunta si sigue (el empalme lo sabe, y contesta enseguida).
-        // Si sigue y el vídeo lleva parado más de lo que dura una parada normal (watchStuck), se ofrece «Reintentar»
-        // (state.stuck), sin parar nada: si el vídeo vuelve a reproducir solo, el aviso se va.
-        let stuckSince = performance.now() // desde la última vez que se preguntó si sigue
-        let lastTick = performance.now()
-        endWatch = setInterval(() => {
-          if (over) return
-          // Con tope: el rato con el equipo suspendido o con los temporizadores frenados no cuenta como parado.
-          const elapsedMs = Math.min(performance.now() - lastTick, 2 * END_WATCH_MS)
-          lastTick = performance.now()
-          const before = watch
-          watch = watchStuck(watch, {
-            aheadS: aheadOf(video.buffered, video.currentTime),
-            elapsedMs,
-            paused: video.paused,
-            playedS: playedSince(),
-            started: everPlayed,
+        if (filling && frag.sn > lastFill) resumeAuto()
+      })
+      player.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+        const lvl = player.levels[data.level]
+        if (lvl !== undefined && lvl.width > 0 && lvl.height > 0) {
+          visit.owner.patch({ quality: levelQualityId(lvl.width, lvl.height, lvl.frameRate) })
+        }
+      })
+    } else {
+      // En calidad fija pedimos /info en paralelo (sin bloquear el arranque) para el menú y la altura real del vídeo.
+      void readInfo(channel, quality, mode, visitId, hueco, abort.signal)
+        .then((info) => {
+          if (!active || over) return
+          requestedQuality = info.quality
+          heights.playing = qualityHeight(info.playing)
+          if (info.offline) {
+            player.destroy()
+            finish("offline")
+            return
+          }
+          visit.owner.patch({
+            qualities: info.qualities,
+            quality: info.playing ?? info.quality ?? "auto",
           })
-          if (watch.notice !== before.notice) {
-            const stuck = watch.notice
-            visit.owner.setState((current) =>
-              current.phase === "ready" && current.stuck !== stuck
-                ? { ...current, stuck }
-                : current,
-            )
-          }
-          if (watch.frozenMs === 0) {
-            stuckSince = performance.now()
-            return
-          }
-          if (performance.now() - stuckSince >= STALL_MS) {
-            stuckSince = performance.now()
-            readInfo(channel, info.quality, mode, visitId, hueco, abort.signal)
-              .then((now) => {
-                if (active && now.offline) {
-                  hls?.destroy()
-                  finish("offline")
-                }
-              })
-              .catch(() => undefined) // no se sabe: sigue esperando
-          }
-        }, END_WATCH_MS)
-        player.attachMedia(video) // primero: el MediaSource se abre mientras llega la lista
-        player.loadSource(
-          `/stream/${channel}/live.m3u8${streamQuery(info.quality, mode, visitId, hueco)}`,
+        })
+        .catch(() => undefined)
+    }
+    // Al llegar la primera lista de medios ajustamos el objetivo real (duración del fragmento o arranque desde VOD).
+    player.once(Hls.Events.LEVEL_LOADED, (_event, data) => {
+      const liveDurations = data.details.fragments
+        .filter((f) => !(f.url?.includes("/stream/vod") ?? false) && f.duration > 0)
+        .map((f) => f.duration)
+        .sort((a, b) => a - b)
+      const typical = liveDurations[Math.floor(liveDurations.length / 2)]
+      if (typical !== undefined) segmentDuration = typical
+      const vodStart = data.details.fragments.some((f) => f.url?.includes("/stream/vod") ?? false)
+      const segmentTarget = SYNC_SEGMENTS * segmentDuration
+      target =
+        mode === "sin-paradas"
+          ? Math.max(NO_STOP_TARGET, segmentTarget)
+          : vodStart
+            ? Math.max(VOD_START_TARGET, segmentTarget)
+            : segmentTarget
+      maxLatency = target + (mode === "directo" ? LIVE_MAX_BEHIND : MAX_BEHIND)
+      player.config.liveSyncDuration = target
+      player.config.liveMaxLatencyDuration = maxLatency
+      const position = Math.max(0, data.details.edge - target)
+      // Si el punto de entrada cae dentro de un trozo del VOD, el navegador puede empezar en cero
+      // y hls.js saltar varios segundos al terminar de descargarlo. Colocarlo antes del primer play.
+      if (vodStart && position > 0) {
+        video.addEventListener(
+          "loadedmetadata",
+          () => {
+            if (active && !video.seeking && video.currentTime === 0 && position < video.duration)
+              video.currentTime = position
+          },
+          { once: true },
         )
-        // Margen según el modo (D11). Adaptativo: tras la primera pausa global del canal (llegan trozos del VOD) se
-        // conserva el margen que deja el relleno, para que las siguientes no se noten; antes, lo que sobre se salta.
-        // Sin paradas: el margen mínimo es fijo y lo que se añada (una parada) se conserva, hasta un tope, como en
-        // adaptativo tras el primer relleno. Directo: lo que sobre se salta, y si se queda mucho atrás, hls.js salta
-        // (liveMaxLatencyDuration).
-        let keepMargin = mode === "sin-paradas"
-        player.on(Hls.Events.FRAG_LOADING, (_event, data) => {
-          if (mode === "adaptativo" && data.frag.url.includes("/stream/vod")) keepMargin = true
-        })
-        // Lo mismo tras una parada por falta de datos en un canal que entrega a trompicones (REN-2): sin saltar lo que
-        // ha añadido, la siguiente ya no para. Los canales que no se paran siguen con el margen corto.
-        let stalledAt: number | null = null
-        let started = false
-        video.addEventListener("waiting", () => {
-          if (started && !video.seeking && !video.paused) stalledAt = performance.now()
-        })
-        const notStalled = (): void => {
-          stalledAt = null
+      }
+      // En automático ya arrancó en el EXT-X-START del empalme, que también incluye el margen para el
+      // relleno y Sin paradas. Repetir startLoad abortaría el primer fragmento y podría saltarse el margen.
+      if (!startedAbrLoad) {
+        player.startLoad(position)
+      }
+    })
+    // Pausar es retroceder (DVR-1): al reanudar, lo que se ha quedado atrás no es margen que sobre. Se conserva como
+    // lo retrocedido, con «Ir al directo» para volver, en vez de saltárselo. En el modo directo, no: va lo más cerca
+    // posible del directo, y pasados LIVE_MAX_BEHIND s hls.js ya salta solo. Tampoco sin «Ir al directo» (la TV):
+    // se quedaría atrás para siempre. Ni una pausa de un instante (pulsar dos veces): no es retroceder.
+    let pausedAt: number | null = null
+    let pausedFor = 0 // s que duró la pausa más larga desde que lo miró el intervalo
+    video.addEventListener("pause", () => {
+      pausedAt = performance.now()
+    })
+    video.addEventListener("playing", () => {
+      if (pausedAt !== null) pausedFor = Math.max(pausedFor, (performance.now() - pausedAt) / 1000)
+      pausedAt = null
+    })
+    // Los errores fatales de medios se recuperan unas pocas veces seguidas, no para siempre (stuck.ts).
+    let recoveries = 0
+    let watch = STUCK_WATCH // lo que lleva visto el vigilante (endWatch, abajo)
+    player.on(Hls.Events.ERROR, (_event, data) => {
+      if (!data.fatal) return
+      const isPlaylist404 =
+        data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+        data.response?.code === 404 &&
+        (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+          data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR)
+      if (isPlaylist404) {
+        if (active) {
+          stopWatchingCell?.()
+          player.destroy()
+          finish("offline")
         }
-        video.addEventListener("seeking", notStalled)
-        video.addEventListener("pause", notStalled)
-        video.addEventListener("playing", () => {
-          started = true
-          if (stalledAt === null) return
-          const stalled = (performance.now() - stalledAt) / 1000
-          stalledAt = null
-          if (
-            mode === "adaptativo" &&
-            stalled >= DELIVERY_STALL_MIN &&
-            stalled <= DELIVERY_STALL_MAX
-          )
-            keepMargin = true
-        })
-        // Retroceder y avanzar unos segundos dentro de la lista (abarca ~100 s), sin pasar del objetivo del modo. Lo
-        // retrocedido se conserva, como el margen de una pausa: sin acelerar y sin que hls.js salte al directo (solo si
-        // se sale de la lista y se queda sin datos), hasta volver a él.
-        let back = false
-        const setBack = (on: boolean): void => {
-          back = on
-          player.config.liveMaxLatencyDuration = on ? Number.POSITIVE_INFINITY : maxLatency
-          visit.owner.setRewound(on)
-        }
-        // En pausa, la imagen se queda donde se pausó, el tiempo que sea. Si no, con cada lista nueva hls.js la movía al
-        // directo en cuanto se quedaba más de liveMaxLatencyDuration atrás (cada minuto, más o menos): la pausa seguía,
-        // pero la imagen y la barra ya eran las del directo. Al reanudar, el retraso de la pausa se conserva o se suelta
-        // como siempre (pausedFor, en catchup, abajo). Con lo que se ve fuera de la lista y sin datos, hls.js aún salta.
-        const holdsPause = canGoLive && mode !== "directo"
-        video.addEventListener("pause", () => {
-          if (holdsPause) player.config.liveMaxLatencyDuration = Number.POSITIVE_INFINITY
-        })
-        visit.owner.seeker.current = (seconds, orStart) => {
-          const details = player.latestLevelDetails
-          const targetLatency = player.targetLatency
-          if (details === null || targetLatency === null || video.readyState === 0) return null
-          // El objetivo, a mano: liveSyncPosition no se acerca al final más que TARGETDURATION (13 s con relleno), como
-          // al arrancar (LEVEL_LOADED).
-          const live = details.edge + details.age - targetLatency
-          const floor = details.fragmentStart + SEEK_FLOOR_SEGMENTS * (info.segmentDuration ?? 2)
-          let to = Math.min(video.currentTime + seconds, live)
-          // Más atrás que el principio de la lista, solo hasta él, y sin adelantar: con la lista aún corta (al abrir el
-          // canal), ese principio puede quedar por delante de lo que se ve.
-          if (to < floor && to < video.currentTime) {
-            if (!orStart) return null
-            to = Math.min(floor, video.currentTime)
-          }
-          // Al fotograma clave más cercano en ← →, sin pasar del objetivo ni bajar del suelo. Fin («Ir al directo») y lo que
-          // llega al objetivo, exactos: un fotograma clave antes sería retraso de más.
-          if (Number.isFinite(seconds) && to < live - SEEK_SNAP_S) {
-            const exact = to
-            let nearest: number | null = null
-            for (const fragment of details.fragments) {
-              const key = (fragment.startPTS ?? fragment.start) + SEEK_SNAP_AFTER_S
-              const fits =
-                Math.abs(key - exact) <= SEEK_SNAP_S && key <= live && key >= Math.min(floor, exact)
-              if (fits && (nearest === null || Math.abs(key - exact) < Math.abs(nearest - exact)))
-                nearest = key
+        return
+      }
+      // Con lo reproducido hasta este momento, no hasta la última vuelta del vigilante.
+      const recovery =
+        data.type === Hls.ErrorTypes.MEDIA_ERROR
+          ? nextMediaRecovery(recoveries, watch.advancedMs + playedSince() * 1000)
+          : null
+      if (recovery !== null) {
+        recoveries = recovery
+        watch = { ...watch, advancedMs: 0 }
+        // Al darlo por fatal, hls.js ya ha parado la carga, y recoverMediaError solo vuelve a conectar el <video>
+        // (sin autoStartLoad no la reanuda): se reanuda aquí, donde iba.
+        const time = video.currentTime
+        player.recoverMediaError()
+        player.startLoad(time > 0 ? time : -1)
+      } else if (active) finish("error")
+    })
+    // Si la emisión termina con el canal abierto, la lista se queda como estaba, sin error, y hls.js seguiría
+    // esperando: parado STALL_MS y sin pausa, se pregunta si sigue (el empalme lo sabe, y contesta enseguida).
+    // Si sigue y el vídeo lleva parado más de lo que dura una parada normal (watchStuck), se ofrece «Reintentar»
+    // (state.stuck), sin parar nada: si el vídeo vuelve a reproducir solo, el aviso se va.
+    let stuckSince = performance.now() // desde la última vez que se preguntó si sigue
+    let lastTick = performance.now()
+    endWatch = setInterval(() => {
+      if (over) return
+      // Con tope: el rato con el equipo suspendido o con los temporizadores frenados no cuenta como parado.
+      const elapsedMs = Math.min(performance.now() - lastTick, 2 * END_WATCH_MS)
+      lastTick = performance.now()
+      const before = watch
+      watch = watchStuck(watch, {
+        aheadS: aheadOf(video.buffered, video.currentTime),
+        elapsedMs,
+        paused: video.paused,
+        playedS: playedSince(),
+        started: everPlayed,
+      })
+      if (watch.notice !== before.notice) {
+        const stuck = watch.notice
+        visit.owner.setState((current) =>
+          current.phase === "ready" && current.stuck !== stuck ? { ...current, stuck } : current,
+        )
+      }
+      if (watch.frozenMs === 0) {
+        stuckSince = performance.now()
+        return
+      }
+      if (performance.now() - stuckSince >= STALL_MS) {
+        stuckSince = performance.now()
+        readInfo(channel, requestedQuality, mode, visitId, hueco, abort.signal)
+          .then((now) => {
+            if (active && now.offline) {
+              stopWatchingCell?.()
+              hls?.destroy()
+              finish("offline")
             }
-            if (nearest !== null) to = nearest
-          }
-          const moved = to - video.currentTime
-          setBack(to < live - 1)
-          video.currentTime = to
-          return moved
+          })
+          .catch(() => undefined) // no se sabe: sigue esperando
+      }
+    }, END_WATCH_MS)
+    player.attachMedia(video) // primero: el MediaSource se abre en paralelo a GQL y usher
+    player.loadSource(
+      isAbr && abr !== null
+        ? `/stream/${channel}/master.m3u8${streamQuery(null, mode, visitId, hueco, { q0: abr.q0 })}`
+        : `/stream/${channel}/live.m3u8${streamQuery(quality, mode, visitId, hueco, { esperar: "1" })}`,
+    )
+    // Margen según el modo (D11). Adaptativo: tras la primera pausa global del canal (llegan trozos del VOD) se
+    // conserva el margen que deja el relleno, para que las siguientes no se noten; antes, lo que sobre se salta.
+    // Sin paradas: el margen mínimo es fijo y lo que se añada (una parada) se conserva, hasta un tope, como en
+    // adaptativo tras el primer relleno. Directo: lo que sobre se salta, y si se queda mucho atrás, hls.js salta
+    // (liveMaxLatencyDuration).
+    let keepMargin = mode === "sin-paradas"
+    player.on(Hls.Events.FRAG_LOADING, (_event, data) => {
+      if (mode === "adaptativo" && data.frag.url.includes("/stream/vod")) keepMargin = true
+    })
+    // Lo mismo tras una parada por falta de datos en un canal que entrega a trompicones (REN-2): sin saltar lo que
+    // ha añadido, la siguiente ya no para. Los canales que no se paran siguen con el margen corto.
+    let stalledAt: number | null = null
+    let started = false
+    video.addEventListener("waiting", () => {
+      if (started && !video.seeking && !video.paused) stalledAt = performance.now()
+    })
+    const notStalled = (): void => {
+      stalledAt = null
+    }
+    video.addEventListener("seeking", notStalled)
+    video.addEventListener("pause", notStalled)
+    video.addEventListener("playing", () => {
+      started = true
+      if (stalledAt === null) return
+      const stalled = (performance.now() - stalledAt) / 1000
+      stalledAt = null
+      if (mode === "adaptativo" && stalled >= DELIVERY_STALL_MIN && stalled <= DELIVERY_STALL_MAX)
+        keepMargin = true
+    })
+    // Retroceder y avanzar unos segundos dentro de la lista (abarca ~100 s), sin pasar del objetivo del modo. Lo
+    // retrocedido se conserva, como el margen de una pausa: sin acelerar y sin que hls.js salte al directo (solo si
+    // se sale de la lista y se queda sin datos), hasta volver a él.
+    let back = false
+    const setBack = (on: boolean): void => {
+      back = on
+      player.config.liveMaxLatencyDuration = on ? Number.POSITIVE_INFINITY : maxLatency
+      visit.owner.setRewound(on)
+    }
+    // En pausa, la imagen se queda donde se pausó, el tiempo que sea. Si no, con cada lista nueva hls.js la movía al
+    // directo en cuanto se quedaba más de liveMaxLatencyDuration atrás (cada minuto, más o menos): la pausa seguía,
+    // pero la imagen y la barra ya eran las del directo. Al reanudar, el retraso de la pausa se conserva o se suelta
+    // como siempre (pausedFor, en catchup, abajo). Con lo que se ve fuera de la lista y sin datos, hls.js aún salta.
+    const holdsPause = canGoLive && mode !== "directo"
+    video.addEventListener("pause", () => {
+      if (holdsPause) player.config.liveMaxLatencyDuration = Number.POSITIVE_INFINITY
+    })
+    visit.owner.seeker.current = (seconds, orStart) => {
+      const details = player.latestLevelDetails
+      const targetLatency = player.targetLatency
+      if (details === null || targetLatency === null || video.readyState === 0) return null
+      // El objetivo, a mano: liveSyncPosition no se acerca al final más que TARGETDURATION (13 s con relleno), como
+      // al arrancar (LEVEL_LOADED).
+      const live = details.edge + details.age - targetLatency
+      const floor = details.fragmentStart + SEEK_FLOOR_SEGMENTS * segmentDuration
+      let to = Math.min(video.currentTime + seconds, live)
+      // Más atrás que el principio de la lista, solo hasta él, y sin adelantar: con la lista aún corta (al abrir el
+      // canal), ese principio puede quedar por delante de lo que se ve.
+      if (to < floor && to < video.currentTime) {
+        if (!orStart) return null
+        to = Math.min(floor, video.currentTime)
+      }
+      // Al fotograma clave más cercano en ← →, sin pasar del objetivo ni bajar del suelo. Fin («Ir al directo») y lo que
+      // llega al objetivo, exactos: un fotograma clave antes sería retraso de más.
+      if (Number.isFinite(seconds) && to < live - SEEK_SNAP_S) {
+        const exact = to
+        let nearest: number | null = null
+        for (const fragment of details.fragments) {
+          const key = (fragment.startPTS ?? fragment.start) + SEEK_SNAP_AFTER_S
+          const fits =
+            Math.abs(key - exact) <= SEEK_SNAP_S && key <= live && key >= Math.min(floor, exact)
+          if (fits && (nearest === null || Math.abs(key - exact) < Math.abs(nearest - exact)))
+            nearest = key
         }
-        catchup = setInterval(() => {
-          const playing = player.playingDate
-          visit.owner.latency.current =
-            playing === null ? null : (Date.now() - playing.getTime()) / 1000
-          const target = player.targetLatency
-          if (target === null || video.paused || video.readyState < 3) return
-          const extra = player.latency - target
-          if (!Number.isFinite(extra)) return
-          if (pausedFor > 0) {
-            if (pausedFor > 1 && extra > 1 && holdsPause) setBack(true)
-            // Una pausa sin retraso que conservar (de un instante, o tras «Ir al directo»): el tope de siempre.
-            else if (!back) player.config.liveMaxLatencyDuration = maxLatency
-            pausedFor = 0
-          }
-          if (back) {
-            // De vuelta en el objetivo: avanzando, o porque hls.js ha saltado al directo.
-            if (extra > 1) return
-            setBack(false)
-          }
-          if (extra <= 1) return
-          if (keepMargin) {
-            // hls.js tampoco debe intentar recuperarlo. Por encima del tope no se conserva: si el retraso pasa de
-            // liveMaxLatencyDuration, hls.js salta adelante hasta el tope.
-            player.targetLatency = Math.min(player.latency, maxLatency - KEEP_BELOW_MAX)
-            return
-          }
-          // Lo que sobra de margen (una parada; al empezar, la primera lista puede llegar hasta un fragmento atrasada
-          // respecto a Twitch, y no se nota hasta la siguiente) se salta en vez de recuperarlo acelerando. A 1,05× se
-          // descartan fotogramas (60 fps a 1,05× piden 63 por segundo) y, en Firefox y Zen, el sonido se queda atrás con
-          // cada cambio de velocidad y ya no vuelve: 2,9 s tras 5 min alternando 1,05× y 1× (29 oct; en Chrome, no).
-          // Solo con la lista al día: si se ha quedado parada (una pausa global, Twitch se retrasa), el retraso
-          // también crece, pero no es margen que sobre, y saltar solo adelantaría la parada.
-          const fresh = (player.latestLevelDetails?.age ?? 0) < 1.5 * (info.segmentDuration ?? 2)
-          if (!fresh) return
-          const end = video.buffered.length > 0 ? video.buffered.end(video.buffered.length - 1) : 0
-          const to = Math.min(video.currentTime + extra, end - 1)
-          if (to > video.currentTime + 0.5) video.currentTime = to
-        }, 1000)
-      })
-      .catch(() => {
-        if (active) visit.owner.patch({ phase: "error", playing: false })
-      })
+        if (nearest !== null) to = nearest
+      }
+      const moved = to - video.currentTime
+      setBack(to < live - 1)
+      video.currentTime = to
+      return moved
+    }
+    catchup = setInterval(() => {
+      const playing = player.playingDate
+      visit.owner.latency.current =
+        playing === null ? null : (Date.now() - playing.getTime()) / 1000
+      const currentTarget = player.targetLatency
+      if (currentTarget === null || video.paused || video.readyState < 3) return
+      const extra = player.latency - currentTarget
+      if (!Number.isFinite(extra)) return
+      if (pausedFor > 0) {
+        if (pausedFor > 1 && extra > 1 && holdsPause) setBack(true)
+        // Una pausa sin retraso que conservar (de un instante, o tras «Ir al directo»): el tope de siempre.
+        else if (!back) player.config.liveMaxLatencyDuration = maxLatency
+        pausedFor = 0
+      }
+      if (back) {
+        // De vuelta en el objetivo: avanzando, o porque hls.js ha saltado al directo.
+        if (extra > 1) return
+        setBack(false)
+      }
+      if (extra <= 1) return
+      if (keepMargin) {
+        // hls.js tampoco debe intentar recuperarlo. Por encima del tope no se conserva: si el retraso pasa de
+        // liveMaxLatencyDuration, hls.js salta adelante hasta el tope.
+        player.targetLatency = Math.min(player.latency, maxLatency - KEEP_BELOW_MAX)
+        return
+      }
+      // Lo que sobra de margen (una parada; al empezar, la primera lista puede llegar hasta un fragmento atrasada
+      // respecto a Twitch, y no se nota hasta la siguiente) se salta en vez de recuperarlo acelerando.
+      // Solo con la lista al día: si se ha quedado parada (una pausa global, Twitch se retrasa), el retraso
+      // también crece, pero no es margen que sobre, y saltar solo adelantaría la parada.
+      const fresh = (player.latestLevelDetails?.age ?? 0) < 1.5 * segmentDuration
+      if (!fresh) return
+      const end = video.buffered.length > 0 ? video.buffered.end(video.buffered.length - 1) : 0
+      const to = Math.min(video.currentTime + extra, end - 1)
+      if (to > video.currentTime + 0.5) video.currentTime = to
+    }, 1000)
 
     return leave(visit)
   }, [

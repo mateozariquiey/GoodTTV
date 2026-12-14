@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { useHlsPlayer, useOpeningPrewarm } from "@goodttv/interfaz"
+import { useHlsPlayer, useLiveReturn, useOpeningPrewarm } from "@goodttv/interfaz"
 import { act, createElement, useRef } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -59,12 +59,72 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it("mantiene la vuelta al directo solo mientras se ve el DVR y reanuda al volver a la pestaña", () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+  const show = (state: DocumentVisibilityState) => {
+    visibility.mockReturnValue(state)
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+  }
+  const Rewind = () => {
+    useLiveReturn("canal", "adaptativo")
+    return null
+  }
+  render(createElement(Rewind))
+  const request = "/stream/canal/precalentar?modo=adaptativo&q0=852x480%4030&volver=1"
+  expect(prewarmed()).toEqual([request])
+  wait(20_000)
+  show("hidden")
+  wait(60_000)
+  expect(prewarmed()).toEqual([request, request])
+  show("visible")
+  expect(prewarmed()).toEqual([request, request, request])
+})
+
 describe("precalentar con el ratón", () => {
+  it("cruza las grabaciones sin pedirlas y prepara la que se pulsa o donde se para el ratón", async () => {
+    const playback = vi.fn(async () => "https://ejemplo.test/lista")
+    const get = vi.fn(async () => null)
+    vi.stubGlobal("api", { vods: { get, playback } })
+    render(createElement(Prewarm))
+    const card = (id: string) => {
+      const tile = document.body.appendChild(document.createElement("a"))
+      tile.dataset["vodId"] = id
+      return tile.appendChild(document.createElement("span"))
+    }
+    const cards = [card("901"), card("902"), card("903"), card("904")] as const
+    for (const tile of cards) {
+      enter(tile)
+      wait(25)
+    }
+    document.dispatchEvent(new WheelEvent("wheel"))
+    wait(PREWARM_MS)
+    expect(playback).not.toHaveBeenCalled()
+    expect(get).not.toHaveBeenCalled()
+    const [first, second, third, fourth] = cards
+    enter(first)
+    pointer("pointerout", first)
+    wait(PREWARM_MS)
+    enter(second)
+    second.parentElement?.remove()
+    wait(PREWARM_MS)
+    enter(third)
+    wait(PREWARM_MS)
+    expect(playback.mock.calls).toEqual([["903"]])
+    enter(fourth)
+    pointer("pointerdown", fourth)
+    expect(playback.mock.calls).toEqual([["903"], ["904"]])
+    expect(get.mock.calls).toEqual(playback.mock.calls)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetched).toHaveBeenCalledTimes(2)
+  })
+
   it("precalienta el canal sobre el que el ratón se queda parado", () => {
     render(createElement(Prewarm))
     enter(link("b"))
     wait(PREWARM_MS)
-    expect(prewarmed()).toEqual(["/stream/b/precalentar?modo=adaptativo"])
+    expect(prewarmed()).toEqual(["/stream/b/precalentar?modo=adaptativo&q0=852x480%4030"])
   })
 
   it("no precalienta mientras el ratón sigue moviéndose por encima", () => {
@@ -77,7 +137,7 @@ describe("precalentar con el ratón", () => {
     }
     enter(link("c")) // sigue hacia otro canal y se para
     wait(PREWARM_MS)
-    expect(prewarmed()).toEqual(["/stream/c/precalentar?modo=adaptativo"])
+    expect(prewarmed()).toEqual(["/stream/c/precalentar?modo=adaptativo&q0=852x480%4030"])
   })
 
   it("con el ratón encima no precalienta un canal desconectado, pero sí al pulsarlo", () => {
@@ -87,7 +147,22 @@ describe("precalentar con el ratón", () => {
     wait(PREWARM_MS * 2)
     expect(prewarmed()).toEqual([])
     pointer("pointerdown", b)
-    expect(prewarmed()).toEqual(["/stream/b/precalentar?modo=adaptativo"])
+    expect(prewarmed()).toEqual(["/stream/b/precalentar?modo=adaptativo&q0=852x480%4030&pulsado=1"])
+  })
+
+  it("prepara la flecha bajo el ratón y solo adelanta el vídeo con el botón principal", () => {
+    render(createElement(Prewarm))
+    const button = document.body.appendChild(document.createElement("button"))
+    button.dataset["liveLogin"] = "b"
+    const icon = button.appendChild(document.createElement("span"))
+    enter(icon)
+    wait(PREWARM_MS)
+    button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2 }))
+    pointer("pointerdown", icon)
+    expect(prewarmed()).toEqual([
+      "/stream/b/precalentar?modo=adaptativo&q0=852x480%4030",
+      "/stream/b/precalentar?modo=adaptativo&q0=852x480%4030&pulsado=1",
+    ])
   })
 
   it("ni el que ya se ve", () => {
@@ -122,8 +197,8 @@ describe("precalentar con una calidad elegida a mano", () => {
     act(() => player?.setQuality("1280x720@60"))
     pointer("pointerdown", b)
     expect(prewarmed()).toEqual([
-      "/stream/b/precalentar?modo=adaptativo",
-      "/stream/b/precalentar?modo=adaptativo&q=1280x720%4060",
+      "/stream/b/precalentar?modo=adaptativo&q0=852x480%4030",
+      "/stream/b/precalentar?modo=adaptativo&q=1280x720%4060&pulsado=1",
     ])
   })
 
@@ -132,7 +207,7 @@ describe("precalentar con una calidad elegida a mano", () => {
     act(() => player?.setQuality("1280x720@60"))
     act(() => root?.render(createElement(Prewarm)))
     pointer("pointerdown", link("b"))
-    expect(prewarmed()).toEqual(["/stream/b/precalentar?modo=adaptativo&q=1280x720%4060"])
+    expect(prewarmed()).toEqual(["/stream/b/precalentar?modo=adaptativo&q=1280x720%4060&pulsado=1"])
     // Otro reproductor (al volver de un VOD, o abierto desde Inicio) la pide.
     fetched.mockClear()
     act(() => root?.render(createElement(Player)))
@@ -165,7 +240,7 @@ describe("la calidad elegida, guardada", () => {
     expect(localStorage.getItem("calidad-directo")).toBeNull()
     expect(player?.chosenQuality).toBeNull()
     pointer("pointerdown", link("b"))
-    expect(prewarmed()).toEqual(["/stream/b/precalentar?modo=adaptativo"])
+    expect(prewarmed()).toEqual(["/stream/b/precalentar?modo=adaptativo&q0=852x480%4030&pulsado=1"])
   })
 })
 
@@ -186,6 +261,6 @@ describe("precalentar al abrir (REN-1)", () => {
     render(createElement(Opening))
     // Con la calidad elegida en esta página, si la hay (aquí, la de una prueba anterior).
     expect(prewarmed()).toHaveLength(1)
-    expect(prewarmed()[0]).toMatch(/^\/stream\/ultimo\/precalentar\?modo=sin-paradas(&q=|$)/)
+    expect(prewarmed()[0]).toMatch(/^\/stream\/ultimo\/precalentar\?modo=sin-paradas(&q0?=|$)/)
   })
 })

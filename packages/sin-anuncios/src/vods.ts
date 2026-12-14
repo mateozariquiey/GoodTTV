@@ -17,8 +17,10 @@ import {
   getText,
   gqlRequest,
   pick,
+  type TokenData,
   vodMasterOf,
   vodToken,
+  vodTokens,
 } from "./twitch-source"
 
 const number = (value: unknown): number =>
@@ -101,12 +103,62 @@ export const videoById = async (
   return card === null || owner === null ? null : { ...card, owner }
 }
 
+// En el canal, la primera tarjeta visible y la barra para retroceder suelen ser del mismo VOD.
+// La que termine primero reserva el token de invitado para la otra durante unos segundos. Una sola
+// respuesta por red, sin persistirla, pasarla a la interfaz ni reutilizarla en los reintentos.
+type VideoUse = "playback" | "archive"
+const recentVideo = new WeakMap<
+  Fetch,
+  { id: string; token: TokenData; until: number; use: VideoUse }
+>()
+
+const videoToken = async (
+  id: string,
+  red: Fetch,
+  use: VideoUse,
+  load = () => vodToken(id, deviceId(), red),
+): Promise<TokenData | null> => {
+  const recent = recentVideo.get(red)
+  if (recent?.id === id) {
+    recentVideo.delete(red)
+    if (recent.use !== use && Date.now() < recent.until) return recent.token
+  }
+  const token = await load()
+  if (token && (use === "playback" || unrestricted(token) === true))
+    recentVideo.set(red, { id, token, until: Date.now() + 10_000, use })
+  return token
+}
+
+const unrestricted = (token: TokenData): boolean | null => {
+  const restricted = pick(JSON.parse(token.value), "chansub", "restricted_bitrates")
+  return Array.isArray(restricted) ? restricted.length === 0 : null
+}
+
 // La lista maestra del vídeo en usher, con su token de invitado: se le da a hls.js (o a Media3) tal cual. Los VOD solo
 // para suscriptores no se pueden ver así: usher contesta 403.
 export const vodMasterUrl = async (id: string, red: Fetch = globalFetch): Promise<string> => {
-  const token = await vodToken(id, deviceId(), red)
+  const token = await videoToken(id, red, "playback")
   if (token === null) throw new Error("sin token del vídeo")
   return vodMasterOf(id, token)
+}
+
+// Si la barra ya comprobó el primer vídeo, no hay POST en el que incluir los demás.
+export const vodMasterUrls = async (
+  id: string,
+  others: readonly string[],
+  red: Fetch = globalFetch,
+): Promise<ReadonlyMap<string, string>> => {
+  const urls = new Map<string, string>()
+  const first = await videoToken(id, red, "playback", async () => {
+    const [token, ...rest] = await vodTokens([id, ...others], red)
+    for (const [index, other] of others.entries()) {
+      const access = rest[index]
+      if (access) urls.set(other, vodMasterOf(other, access))
+    }
+    return token ?? null
+  })
+  if (first) urls.set(id, vodMasterOf(id, first))
+  return urls
 }
 
 // Las miniaturas de la barra (Storyboard, en @goodttv/contratos): la de más calidad.
@@ -221,10 +273,8 @@ export const commentsFrom = async (
 // legible o la petición falla), se da por visible, como antes.
 const guestCanWatch = async (id: string, red: Fetch): Promise<boolean> => {
   try {
-    const token = await vodToken(id, deviceId(), red)
-    if (token === null) return true
-    const restricted = pick(JSON.parse(token.value), "chansub", "restricted_bitrates")
-    return !Array.isArray(restricted) || restricted.length === 0
+    const token = await videoToken(id, red, "archive")
+    return token === null || unrestricted(token) !== false
   } catch {
     return true
   }

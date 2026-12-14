@@ -1,5 +1,6 @@
 import type { LiveArchive } from "@goodttv/contratos"
 import { useEffect, useState } from "react"
+import type { PlayerPhase } from "./player/useHlsPlayer"
 import { prefetchVod, renewVod, VOD_WARM_MS } from "./vod-cache"
 
 // Retroceder el directo (DVR-1; la extensión y Android): la emisión en curso y el VOD que la graba. Con él, la barra del
@@ -11,37 +12,62 @@ export type LiveRewind = {
   readonly now: number // la hora (ms), al segundo mientras hay VOD: la barra avanza con ella
 }
 
-// onAir: el directo se está viendo; antes no se pide. Mientras se ve el canal, su VOD y sus datos se tienen a mano
-// (vod-cache.ts): retroceder no espera a pedirlos. Valen 5 min: se renuevan.
-export const useLiveArchive = (login: string, onAir: boolean): LiveRewind => {
-  const [archive, setArchive] = useState<LiveArchive | null>(null)
+// Ocultar la página detiene las precargas. Conservamos la grabación del canal para
+// reanudar una pausa larga al volver, incluso mientras se comprueba de nuevo la emisión.
+export const useLiveArchive = (
+  login: string,
+  phase: PlayerPhase,
+  visible: boolean,
+  prepare?: (url: string) => void,
+): LiveRewind => {
+  const [known, setKnown] = useState<{ login: string; value: LiveArchive | null }>()
+  const onAir = phase === "ready"
+  const offline = phase === "offline"
+  const archive = onAir && known?.login === login ? known.value : null
   useEffect(() => {
-    setArchive(null)
+    // Al volver del audio en pausa, Media3 vuelve a cargar el vídeo. Conservar la grabación
+    // mientras se comprueba si seguimos en el mismo directo.
+    setKnown((before) => (!offline && before?.login === login ? before : undefined))
     const vods = window.api.vods
-    if (!onAir || vods === undefined) return undefined
+    if (!onAir || !visible || vods === undefined) return undefined
     let active = true
-    vods
-      .archive(login)
-      .then((value) => {
-        if (active) setArchive(value)
-      })
-      .catch(() => undefined)
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const check = async (): Promise<void> => {
+      try {
+        const value = await vods.archive(login)
+        if (active) setKnown({ login, value })
+      } catch {
+        if (!active) return
+        // Al reconectar puede haber empezado otra emisión. Dar tiempo a que vuelva la red,
+        // pero si tampoco se puede confirmar a la segunda, retirar la barra anterior.
+        if (retry === undefined) retry = setTimeout(check, 3000)
+        else setKnown(undefined)
+      }
+    }
+    void check()
     return () => {
       active = false
+      clearTimeout(retry)
     }
-  }, [login, onAir])
+  }, [login, offline, onAir, visible])
   const [now, setNow] = useState(Date.now())
+  const id = archive?.archiveId
   useEffect(() => {
-    const id = archive?.archiveId
-    if (id == null) return undefined
-    prefetchVod(id)
-    const warm = setInterval(() => renewVod(id), VOD_WARM_MS)
+    if (id == null || !visible) return undefined
+    setNow(Date.now())
+    let active = true
+    const ready = (url: string) => {
+      if (active && !document.hidden) prepare?.(url)
+    }
+    prefetchVod(id, ready)
+    const warm = setInterval(() => renewVod(id, ready), VOD_WARM_MS)
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => {
+      active = false
       clearInterval(warm)
       clearInterval(timer)
     }
-  }, [archive])
+  }, [id, prepare, visible])
   return { archive, now }
 }
 

@@ -55,6 +55,11 @@ const VIDEO = `(() => {
   return video === null ? null : { alto: video.videoHeight, pausado: video.paused, silencio: video.muted, tiempo: video.currentTime, volumen: video.volume }
 })()`
 // Mueve la barra del volumen como al arrastrarla: React solo ve el cambio si el valor se pone con el setter nativo.
+// En una ventana estrecha, el chat puede desplazar el vídeo entero fuera de la vista, aunque se oiga.
+const playerVisible = `(() => {
+  const rect = document.querySelector(".stage__surface")?.getBoundingClientRect()
+  return rect != null && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight
+})()`
 const setVolume = (value) => `(() => {
   const input = document.querySelector("input.volume")
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "${value}")
@@ -340,6 +345,7 @@ const run = async (name, launch) => {
         30_000,
       ),
     )
+    step("al abrir la grabación se ve el vídeo", await browser.evaluate(playerVisible))
     step("con el volumen del directo", await browser.evaluate(atVolume(0.3)), {
       volumen: await browser.evaluate(`(${VIDEO})?.volumen`),
     })
@@ -364,6 +370,7 @@ const run = async (name, launch) => {
       "la primera pestaña vuelve a su canal, con sonido",
       await waitFor(`(${VIDEO})?.tiempo > 3 && (${VIDEO})?.silencio === false`, 40_000),
     )
+    step("al volver al canal se ve el directo", await browser.evaluate(playerVisible))
     step("y con el volumen que tenía", await browser.evaluate(atVolume(0.3)), {
       volumen: await browser.evaluate(`(${VIDEO})?.volumen`),
     })

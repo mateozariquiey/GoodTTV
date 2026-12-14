@@ -14,6 +14,14 @@ const EMPTY_STEP_S = 30 // sin mensajes en un tramo, se sigue desde más adelant
 const JUMP_S = 120
 const RETRY_MS = 5000
 
+type Startup = { readonly loading: boolean; readonly ahead?: number }
+
+const initialDelay = (startup: Startup | undefined): number => {
+  if (!startup) return 0
+  if (startup.loading) return 12_000
+  return startup.ahead !== undefined && startup.ahead < 5 ? 3000 : 0
+}
+
 type Loaded = {
   readonly messages: readonly ReplayMessage[] // por orden de posición, sin repetir
   readonly from: number
@@ -22,16 +30,52 @@ type Loaded = {
 
 const EMPTY: Loaded = { from: Number.POSITIVE_INFINITY, messages: [], to: Number.NEGATIVE_INFINITY }
 
-const merge = (loaded: Loaded, from: number, list: readonly ReplayMessage[]): Loaded => {
-  const known = new Set(loaded.messages.map((message) => message.id))
-  const messages = [...loaded.messages, ...list.filter((message) => !known.has(message.id))].sort(
+// Primer mensaje que todavía no ha llegado a la imagen. También al retroceder.
+const endAt = (messages: readonly ReplayMessage[], time: number): number => {
+  let low = 0
+  let high = messages.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if ((messages[middle]?.offset ?? 0) <= time) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+const merge = (
+  loaded: Loaded,
+  from: number,
+  list: readonly ReplayMessage[],
+  second: number,
+): Loaded => {
+  // Dos minutos para rebobinar sin pedir nada y el chat que se veía entonces (con el segundo de
+  // tolerancia de jumped). Descartar tandas enteras mantiene los mismos cortes al seguir viendo.
+  const rewind = second - JUMP_S
+  const start = chatWindowStart(endAt(loaded.messages, rewind - 1))
+
+  // Twitch suele repetir el final de la página anterior. Solo esa cola puede solaparse con la nueva.
+  const page = new Map<string, ReplayMessage>()
+  let first = from
+  let last = from
+  for (const message of list) {
+    page.set(message.id, message)
+    first = Math.min(first, message.offset)
+    last = Math.max(last, message.offset)
+  }
+  let split = loaded.messages.length
+  while (split > start) {
+    const message = loaded.messages[split - 1]
+    if (message === undefined || message.offset < first) break
+    page.delete(message.id)
+    split--
+  }
+  const tail = [...loaded.messages.slice(split), ...page.values()].sort(
     (a, b) => a.offset - b.offset,
   )
-  const last = list.reduce((max, message) => Math.max(max, message.offset), from)
   // Cada respuesta avanza al menos un segundo: la siguiente nunca repite la misma petición.
   return {
-    from: Math.min(loaded.from, from),
-    messages,
+    from: start > 0 ? rewind : Math.min(loaded.from, from),
+    messages: loaded.messages.slice(start, split).concat(tail),
     to: Math.max(loaded.to, list.length === 0 ? from + EMPTY_STEP_S : last, from + 1),
   }
 }
@@ -41,27 +85,50 @@ export const useReplayChat = (
   channelId: string | undefined,
   time: number,
   enabled: boolean,
+  startup?: Startup,
 ): ChatView => {
-  const [loaded, setLoaded] = useState<Loaded>(EMPTY)
+  const [chat, setChat] = useState<{ videoId: string; loaded: Loaded }>()
+  // El primer render del vídeo nuevo aún tiene los datos del anterior, incluida la posición de la próxima página.
+  const loaded = chat && chat.videoId === videoId ? chat.loaded : EMPTY
   const [status, setStatus] = useState<ChatView["status"]>("connecting")
   // Una petición a la vez; la de otro vídeo ya no cuenta (generation). No van atadas al efecto, que se repite cada
   // segundo con la imagen.
   const busy = useRef(false)
   const failedAt = useRef(0)
   const generation = useRef(0)
+  const [releasedFor, setReleasedFor] = useState<string>()
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: otro vídeo, desde cero.
   useEffect(() => {
     generation.current++
     busy.current = false
-    setLoaded(EMPTY)
+    failedAt.current = 0
+    setChat(undefined)
+    setReleasedFor(undefined)
     setStatus("connecting")
   }, [videoId])
+
+  // En una conexión lenta los mensajes, insignias y emotes compiten con el primer fragmento.
+  // Esperar solo al abrir el vídeo. En Chrome, si aún faltan datos, reservar hasta tres segundos
+  // más para formar un búfer de cinco. Ni una pausa ni el bloqueo del autoplay deben ocultar el chat.
+  const waitMs = enabled && loaded === EMPTY && releasedFor !== videoId ? initialDelay(startup) : 0
+  useEffect(() => {
+    if (!waitMs) return
+    const timer = setTimeout(() => setReleasedFor(videoId), waitMs)
+    return () => clearTimeout(timer)
+  }, [waitMs, videoId])
 
   const second = Math.floor(time)
   useEffect(() => {
     const vods = window.api.vods
-    if (!enabled || videoId === undefined || channelId === undefined || vods === undefined) return
+    if (
+      waitMs ||
+      !enabled ||
+      videoId === undefined ||
+      channelId === undefined ||
+      vods === undefined
+    )
+      return
     if (busy.current || Date.now() - failedAt.current < RETRY_MS) return
     const jumped = second < loaded.from - 1 || second > loaded.to + JUMP_S
     if (!jumped && loaded.to - second > AHEAD_S) return
@@ -73,7 +140,7 @@ export const useReplayChat = (
       .comments({ channelId, offset: from, videoId })
       .then((list) => {
         if (asked !== generation.current) return
-        setLoaded((previous) => merge(jumped ? EMPTY : previous, from, list))
+        setChat({ loaded: merge(jumped ? EMPTY : loaded, from, list, second), videoId })
         setStatus("connected")
       })
       .catch(() => {
@@ -84,14 +151,14 @@ export const useReplayChat = (
       .finally(() => {
         if (asked === generation.current) busy.current = false
       })
-  }, [channelId, enabled, loaded, second, videoId])
+  }, [channelId, enabled, loaded, second, videoId, waitMs])
 
   // Los que ya han pasado, los últimos CHAT_HISTORY, quitando los de arriba por tandas, como en el directo (useChat).
-  const messages = useMemo(() => {
-    let end = 0
-    while (end < loaded.messages.length && (loaded.messages[end]?.offset ?? 0) <= time) end++
-    return loaded.messages.slice(chatWindowStart(end), end)
-  }, [loaded, time])
+  const end = endAt(loaded.messages, time)
+  const messages = useMemo(
+    () => loaded.messages.slice(chatWindowStart(end), end),
+    [loaded.messages, end],
+  )
 
   return { delay: null, messages, status: enabled ? status : "off" }
 }

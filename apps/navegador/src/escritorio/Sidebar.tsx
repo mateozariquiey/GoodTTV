@@ -1,6 +1,6 @@
 import { type Channel, type FollowedOrder, formatViewers, idiomaActual, t } from "@goodttv/interfaz"
 import { ArrowsDownUpIcon, CheckIcon, PlusIcon, SidebarSimpleIcon } from "@phosphor-icons/react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { type Ref, useCallback, useEffect, useRef, useState } from "react"
 import { Avatar } from "./Avatar"
 import { routeHash } from "./routes"
 
@@ -29,6 +29,7 @@ export const Sidebar = ({
   onOrder,
   order,
   placeholders,
+  ref,
   signedIn,
 }: {
   readonly channels: readonly Channel[]
@@ -42,9 +43,10 @@ export const Sidebar = ({
   readonly onOrder: (order: FollowedOrder) => void
   readonly order: FollowedOrder
   readonly placeholders: number // los huecos que pintar mientras carga: los que había la última vez
+  readonly ref: Ref<HTMLElement>
   readonly signedIn: boolean
 }) => (
-  <aside aria-label={t("Siguiendo")} className="sidebar">
+  <aside aria-label={t("Siguiendo")} className="sidebar" ref={ref}>
     <div className="sidebar__head">
       <h2 className="sidebar__title">{t("Siguiendo")}</h2>
       {signedIn && !collapsed ? <OrderMenu onOrder={onOrder} order={order} /> : null}
@@ -90,6 +92,7 @@ export const Sidebar = ({
             <a
               aria-current={channel.login === current ? "page" : undefined}
               className="sidebar__channel"
+              data-live-login={channel.live ? channel.login : undefined}
               href={routeHash({ login: channel.login, view: "channel" })}
               onClick={(event) => {
                 event.preventDefault()

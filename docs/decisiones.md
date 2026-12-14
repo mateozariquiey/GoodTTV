@@ -472,8 +472,9 @@ equipos con los que se desarrolla:
   única vía conocida pide una sesión con mucho más poder sobre la cuenta. Desde el 6 de noviembre, lo nuevo también va a
   la TV cuando tiene sentido con un mando (D44). (Lo deshace [D50](#d50) el 18 de noviembre.)
 - <a id="d25"></a>**D25. Los VOD, retroceder el directo y los emotes en el teléfono.** Lo mismo que la extensión, adaptado al dedo. Un VOD
-  va con Media3 y sin el motor. Se retrocede dentro de la lista del empalme y, más atrás, en el VOD de la emisión. Los saltos
-  van al fotograma clave (0,05-0,2 s frente a 0,4-1,5 s), a cambio de hasta 1 s de precisión en un VOD y 2 s en directo.
+  va con Media3 y sin el motor. Se retrocede dentro de la lista del empalme y, más atrás, en el VOD de la emisión.
+  En directo se busca el fragmento anterior al punto pedido. En el VOD se pide el segundo exacto y se decodifica
+  desde el fotograma clave anterior (revisado el 13 dic).
 - <a id="d26"></a>**D26. Inicio al abrir, sin esperas en cadena (en las tres versiones).** La cuenta se guarda con el token, así que lo que
   se pide a Twitch ya no espera a validar la sesión: lo de ahora llega en ~0,2 s en vez de ~0,7 s. Lo guardado solo se
   enseña tal cual si es de hace menos de 5 min; si no, se pinta la forma de las listas, vacía, que no enseña nada falso.

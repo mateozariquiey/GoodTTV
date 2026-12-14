@@ -6,7 +6,7 @@
 // Van directos por la red de la WebView los trozos en directo (*.hls.ttvnw.net), que admiten cualquier Origin, y los
 // emotes del chat de 7TV, BTTV y FFZ (EmoteCatalog), que traen CORS para cualquiera.
 // El HEAD con el que el empalme adelanta la conexión de los fragmentos (REN-3), en nativo: es la red de Media3, que la
-// aprovecha, porque los dos usan HttpURLConnection.
+// aprovecha, porque comparten el cliente OkHttp.
 
 const DIRECT = /\.hls\.ttvnw\.net$/
 const EMOTES = new Set(["7tv.io", "api.betterttv.net", "api.frankerfacez.com"])

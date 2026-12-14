@@ -64,6 +64,13 @@ body {
   user-select: none;
 }
 
+/* Entregar el clic al soltar, sin esperar un segundo toque para ampliar. Mantiene el desplazamiento
+   y el zoom con dos dedos. Los controles que gestionan sus propios gestos llevan touch-action: none. */
+a,
+button {
+  touch-action: manipulation;
+}
+
 a {
   color: inherit;
   text-decoration: none;

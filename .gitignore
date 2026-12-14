@@ -1,5 +1,7 @@
 node_modules/
 out/
+/apps/navegador/helium/
+/apps/navegador/helium.anterior/
 dist/
 test-results/
 *.log

@@ -21,6 +21,9 @@ export const createDirectoHuecos = (options: DirectoOptions = {}): Directo => {
       }
       return first
     }
+    if (url.pathname === "/stream/precargar-tokens" || url.pathname === "/stream/conexiones") {
+      return principal.handle(url, request)
+    }
     const hueco = url.searchParams.get("hueco")
     if (hueco === null || !HUECO.test(hueco)) return principal.handle(url, request)
     let directo = huecos.get(hueco)

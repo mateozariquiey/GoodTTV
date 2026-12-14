@@ -1,19 +1,23 @@
+import type { LatencyMode } from "@goodttv/contratos"
 import {
   type Channel,
   channelToShow,
   lineupOf,
+  prefetchStreamTokens,
   useAppStatus,
   useAuth,
   useFollowedOrder,
   useHome,
   useHomeChannels,
   useOpeningPrewarm,
+  usePageVisible,
   usePreferences,
   useRefreshOnReturnHome,
   useRefreshWhileVisible,
   useSyncedVersion,
+  useVisibleStreamTokens,
 } from "@goodttv/interfaz"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { CategoriesView, CategoryView } from "./CategoriesView"
 import { ChannelView } from "./ChannelView"
 import {
@@ -40,6 +44,24 @@ import { VodView } from "./VodView"
 // ratón y teclado (docs/arquitectura.md).
 
 const REFRESH_MS = 120_000 // como Inicio en la TV
+
+// Al ocultar la pestaña se desmonta y se cancela también la espera del ratón que estaba sobre un enlace.
+const PointerPrewarm = ({
+  current,
+  recents,
+  mode,
+}: {
+  readonly current: string | undefined
+  readonly recents: readonly Channel[]
+  readonly mode: LatencyMode
+}) => {
+  const offline = useMemo(
+    () => new Set(recents.filter((each) => each.live === false).map((each) => each.login)),
+    [recents],
+  )
+  usePointerPrewarm(current, offline, mode)
+  return null
+}
 
 export const Desktop = () => {
   const address = useRoute()
@@ -117,18 +139,41 @@ export const Desktop = () => {
     () => [...following, ...popular, ...recents, ...(opened === undefined ? [] : [opened])],
     [following, opened, popular, recents],
   )
-  const offline = useMemo(
-    () => new Set(recents.filter((each) => each.live === false).map((each) => each.login)),
-    [recents],
+  // Solo abrir un empalme completo de antemano si el último canal visto sigue en directo.
+  const visible = usePageVisible()
+  useOpeningPrewarm(
+    atHome,
+    recents[0],
+    preferences.latencyMode,
+    preferencesLoaded && visible && unreachable === undefined,
   )
-  usePointerPrewarm(channel?.login, offline, preferences.latencyMode)
-  useOpeningPrewarm(atHome, recents[0], preferences.latencyMode, preferencesLoaded)
+
+  // El lote tiene que salir antes de que los useEffect de las celdas abran sus directos. Al añadir una
+  // celda las demás conservan su reproductor, igual que el canal del que se viene al entrar en la cuadrícula.
+  const playing = useRef<readonly string[]>([])
+  useLayoutEffect(() => {
+    const cells = visible ? (gridLogins ?? []) : []
+    const added = cells.filter((login) => !playing.current.includes(login))
+    if (added.length > 0) prefetchStreamTokens(added)
+    playing.current = channel === undefined ? cells : [channel.login]
+  }, [channel, gridLogins, visible])
 
   const [collapsed, setCollapsed] = useState(false)
   const [theater, setTheater] = useState(false)
   useEffect(() => {
     if (route.view !== "channel" && route.view !== "vod" && route.view !== "grid") setTheater(false)
   }, [route.view])
+  // Entrando por enlace o desde otra lista, las flechas pueden no cubrir ningún seguido.
+  // Esperar al primer «playing». El motor descarta lo ya pedido en Inicio o por las flechas.
+  const [started, setStarted] = useState<string>()
+  useEffect(() => {
+    if (started !== channel?.login) setStarted(undefined)
+  }, [channel?.login, started])
+  const sidebar = useVisibleStreamTokens(
+    started === channel?.login && !theater && unreachable === undefined && following.length > 0,
+    started, // una vez por canal, sin volver a pedir en cada refresco de los seguidos
+    { sidebar: true },
+  )
   const search = useRef<HTMLInputElement>(null)
 
   // Espacio es del control enfocado solo si se llegó a él con el teclado (shortcuts.ts).
@@ -157,6 +202,9 @@ export const Desktop = () => {
     <div
       className={`desktop${theater && (channel !== undefined || route.view === "vod" || route.view === "grid") ? " desktop--theater" : ""}${collapsed ? " desktop--collapsed" : ""}`}
     >
+      {visible && preferencesLoaded ? (
+        <PointerPrewarm current={channel?.login} recents={recents} mode={preferences.latencyMode} />
+      ) : null}
       <TopBar
         account={auth?.kind === "authenticated" ? auth : undefined}
         inCategories={route.view === "categories" || route.view === "category"}
@@ -185,9 +233,10 @@ export const Desktop = () => {
         onOrder={setOrder}
         order={order}
         placeholders={sketch?.following ?? 0}
+        ref={sidebar}
         signedIn={signedIn}
       />
-      <main className="desktop__main">
+      <main className="desktop__main" onPlayingCapture={() => setStarted(channel?.login)}>
         {channel !== undefined ? (
           <ChannelView
             canChat={auth?.kind === "authenticated" && auth.canChat === true}

@@ -61,7 +61,11 @@ describe("emoteSections", () => {
 
 describe("la ficha de un emote del chat", () => {
   // El emote como lo pinta el chat (Message), para leerlo de sus imágenes.
-  const painted = (base: ChatEmote, overlays: readonly ChatEmote[] = []): Element => {
+  const painted = (
+    base: ChatEmote,
+    overlays: readonly ChatEmote[] = [],
+    replay = false,
+  ): Element => {
     const message: ChatMessage = {
       action: false,
       badges: [],
@@ -73,11 +77,46 @@ describe("la ficha de un emote del chat", () => {
     }
     const container = document.body.appendChild(document.createElement("ol"))
     root = createRoot(container)
-    act(() => root?.render(createElement(Message, { message })))
+    act(() => root?.render(createElement(Message, { message, replay })))
     const element = container.querySelector(".emote")
     if (element === null) throw new Error("sin emote")
     return element
   }
+
+  it("aplaza el emote del historial con poco caudal y conserva su ficha y sus capas", () => {
+    vi.stubGlobal("navigator", { connection: { downlink: 0.85, effectiveType: "3g" } })
+    const observed = new Set<HTMLImageElement>()
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe = (item: HTMLImageElement) => observed.add(item)
+        unobserve = (item: HTMLImageElement) => observed.delete(item)
+      },
+    )
+    const base = { ...emote("Kappa", "twitch"), url: "https://e/Kappa/default/dark/2.0" }
+    const element = painted(base, [emote("capa")], true)
+    expect(observed.size).toBe(2)
+    expect(element.querySelector("img[src]")).toBeNull()
+    expect(chatEmoteOf(element)).toEqual({
+      name: "Kappa",
+      overlays: ["capa"],
+      provider: "twitch",
+      url: "https://e/Kappa/default/dark/1.0",
+    })
+    expect(element.querySelector(".emote__overlay")?.getAttribute("data-src")).toBe(
+      "https://e/capa",
+    )
+    act(() => root?.render(null))
+    expect(observed.size).toBe(0)
+  })
+
+  it("el emote de un directo no espera y en una grabación con red rápida también llega entero", () => {
+    const base = { ...emote("Kappa", "twitch"), url: "https://e/Kappa/default/dark/2.0" }
+    expect(painted(base, [], true).querySelector("img")?.src).toBe(base.url)
+    act(() => root?.unmount())
+    vi.stubGlobal("navigator", { connection: { downlink: 0.85, effectiveType: "3g" } })
+    expect(painted(base).querySelector("img")?.src).toBe(base.url)
+  })
 
   it("lee el nombre, de dónde es, sus capas y la imagen del emote que pinta el chat", () => {
     const info = chatEmoteOf(painted(emote("catJAM"), [emote("RainTime"), emote("SteerR")]))

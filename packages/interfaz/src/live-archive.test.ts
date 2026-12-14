@@ -5,6 +5,7 @@ import { act, createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { archiveMoment, type LiveRewind, liveBar, useLiveArchive } from "./live-archive"
+import type { PlayerPhase } from "./player/useHlsPlayer"
 import { VOD_WARM_MS } from "./vod-cache"
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -71,14 +72,23 @@ describe("el VOD de la emisión en curso", () => {
   const archive = vi.fn<(login: string) => Promise<LiveArchive | null>>()
   const playback = vi.fn(async (id: string) => `https://usher.ttvnw.net/vod/${id}.m3u8`)
   const get = vi.fn(async () => null)
+  const prepare = vi.fn<(url: string) => void>()
   let root: Root | undefined
   let rewind: LiveRewind | undefined
-  const Probe = ({ login, onAir }: { readonly login: string; readonly onAir: boolean }) => {
-    rewind = useLiveArchive(login, onAir)
+  const Probe = ({
+    login,
+    phase,
+    visible,
+  }: {
+    readonly login: string
+    readonly phase: PlayerPhase
+    readonly visible: boolean
+  }) => {
+    rewind = useLiveArchive(login, phase, visible, prepare)
     return null
   }
-  const render = async (login: string, onAir: boolean): Promise<void> => {
-    await act(async () => root?.render(createElement(Probe, { login, onAir })))
+  const render = async (login: string, phase: PlayerPhase, visible = true): Promise<void> => {
+    await act(async () => root?.render(createElement(Probe, { login, phase, visible })))
     await act(async () => {
       await Promise.resolve()
     })
@@ -98,14 +108,14 @@ describe("el VOD de la emisión en curso", () => {
   })
 
   it("no se pide hasta que se ve el directo", async () => {
-    await render("ibai", false)
+    await render("ibai", "offline")
     expect(archive).not.toHaveBeenCalled()
     expect(rewind?.archive).toBeNull()
   })
 
   it("con el directo, lo pide, deja a mano su lista y la renueva mientras se ve", async () => {
     archive.mockResolvedValue(archiveOf("20"))
-    await render("ibai", true)
+    await render("ibai", "ready")
     expect(archive).toHaveBeenCalledWith("ibai")
     expect(rewind?.archive?.archiveId).toBe("20")
     expect(playback).toHaveBeenCalledTimes(1)
@@ -115,9 +125,28 @@ describe("el VOD de la emisión en curso", () => {
     expect(get).toHaveBeenCalledTimes(2)
   })
 
+  it("entrega al reproductor nativo cada URL nueva solo mientras se ve ese canal", async () => {
+    archive.mockResolvedValue(archiveOf("24"))
+    playback.mockResolvedValueOnce("primera").mockResolvedValueOnce("segunda")
+    await render("ibai", "ready")
+    expect(prepare.mock.calls).toEqual([["primera"]])
+    await act(async () => vi.advanceTimersByTimeAsync(VOD_WARM_MS))
+    expect(prepare.mock.calls).toEqual([["primera"], ["segunda"]])
+    let finish: (url: string) => void = () => undefined
+    playback.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    await act(async () => vi.advanceTimersByTimeAsync(VOD_WARM_MS))
+    await render("ibai", "offline")
+    await act(async () => finish("tardía"))
+    expect(prepare).toHaveBeenCalledTimes(2)
+  })
+
   it("el reloj de la barra avanza al segundo", async () => {
     archive.mockResolvedValue(archiveOf("21"))
-    await render("ibai", true)
+    await render("ibai", "ready")
     const before = rewind?.now ?? 0
     await act(async () => vi.advanceTimersByTime(3000))
     expect((rewind?.now ?? 0) - before).toBe(3000)
@@ -125,16 +154,77 @@ describe("el VOD de la emisión en curso", () => {
 
   it("sin VOD público, no hay nada que tener a mano", async () => {
     archive.mockResolvedValue(archiveOf(null))
-    await render("ibai", true)
+    await render("ibai", "ready")
     expect(rewind?.archive?.archiveId).toBeNull()
     await act(async () => vi.advanceTimersByTime(VOD_WARM_MS))
     expect(playback).not.toHaveBeenCalled()
   })
 
-  it("al dejar de verse el directo o pasar a otro canal, se olvida", async () => {
+  it("al volver de una pausa larga se conserva el punto aunque falte la nueva consulta", async () => {
+    archive.mockResolvedValueOnce(archiveOf("501")).mockReturnValueOnce(new Promise(() => {}))
+    await render("ibai", "ready")
+    const pause = Date.now()
+    const first = archiveMoment(rewind?.archive ?? null, pause)
+    expect(first).toEqual({ id: "501", at: 600 })
+    await render("ibai", "ready", false)
+    await act(async () => vi.advanceTimersByTime(VOD_WARM_MS))
+    expect(playback).toHaveBeenCalledOnce()
+    await render("ibai", "ready")
+    expect(archiveMoment(rewind?.archive ?? null, pause)).toEqual(first)
+    expect(rewind?.now).toBe(Date.now())
+    await render("otro", "ready", false)
+    expect(rewind?.archive).toBeNull()
+    await render("ibai", "ready", false)
+    expect(rewind?.archive).toBeNull()
+  })
+
+  it("al volver del audio en pausa conserva la grabación aunque se vuelva a cargar el vídeo", async () => {
+    archive.mockResolvedValueOnce(archiveOf("502")).mockReturnValueOnce(new Promise(() => {}))
+    await render("ibai", "ready")
+    const pause = Date.now()
+    await render("ibai", "ready", false)
+    await render("ibai", "loading", false)
+    expect(rewind?.archive).toBeNull()
+    await render("ibai", "ready", false)
+    expect(archive).toHaveBeenCalledOnce()
+    await render("ibai", "ready")
+    expect(archive).toHaveBeenCalledTimes(2)
+    expect(archiveMoment(rewind?.archive ?? null, pause)).toEqual({ id: "502", at: 600 })
+  })
+
+  it("al reconectar conserva la grabación durante un fallo, pero no la da por válida indefinidamente", async () => {
+    archive
+      .mockResolvedValueOnce(archiveOf("503"))
+      .mockRejectedValueOnce(new Error("sin red"))
+      .mockRejectedValueOnce(new Error("sin red"))
+    await render("ibai", "ready")
+    await render("ibai", "loading")
+    await render("ibai", "ready")
+    expect(rewind?.archive?.archiveId).toBe("503")
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect(rewind?.archive).toBeNull()
+    expect(archive).toHaveBeenCalledTimes(3)
+  })
+
+  it("si se oculta antes del reintento, solo vuelve a consultar al volver", async () => {
+    archive
+      .mockResolvedValueOnce(archiveOf("504"))
+      .mockRejectedValueOnce(new Error("sin red"))
+      .mockResolvedValueOnce(archiveOf("505"))
+    await render("ibai", "ready")
+    await render("ibai", "stalled")
+    await render("ibai", "ready")
+    await render("ibai", "ready", false)
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect(archive).toHaveBeenCalledTimes(2)
+    await render("ibai", "ready")
+    expect(rewind?.archive?.archiveId).toBe("505")
+  })
+
+  it("al terminar el directo o pasar a otro canal, se olvida", async () => {
     archive.mockResolvedValue(archiveOf("22"))
-    await render("ibai", true)
-    await render("ibai", false)
+    await render("ibai", "ready")
+    await render("ibai", "offline")
     expect(rewind?.archive).toBeNull()
     // Lo del canal de antes, si llega tarde, tampoco vale para el nuevo.
     let answer: (value: LiveArchive | null) => void = () => undefined
@@ -143,9 +233,10 @@ describe("el VOD de la emisión en curso", () => {
         answer = resolve
       }),
     )
-    await render("ibai", true)
+    await render("ibai", "ready")
+    expect(rewind?.archive).toBeNull()
     archive.mockResolvedValue(null)
-    await render("otro", true)
+    await render("otro", "ready")
     answer(archiveOf("23"))
     await act(async () => {
       await Promise.resolve()

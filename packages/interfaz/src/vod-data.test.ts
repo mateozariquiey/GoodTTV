@@ -52,9 +52,10 @@ afterEach(() => {
 })
 
 describe("los datos de un VOD", () => {
+  const received = vi.fn<(detail: VideoDetail) => void>()
   let now: ReturnType<typeof useVodDetail> | undefined
   const Probe = ({ id }: { readonly id: string }) => {
-    now = useVodDetail(id)
+    now = useVodDetail(id, received)
     return null
   }
 
@@ -75,6 +76,20 @@ describe("los datos de un VOD", () => {
       await Promise.resolve()
     })
     expect(now?.load.kind).toBe("ready")
+  })
+
+  it("entrega la ficha al minirreproductor aunque ya se haya cerrado la pantalla del vídeo", async () => {
+    let finish: (detail: VideoDetail) => void = () => undefined
+    get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    await render(createElement(Probe, { id: "5" }))
+    await render(createElement("main"))
+    await act(async () => finish(video("5")))
+    expect(received).toHaveBeenCalledExactlyOnceWith(video("5"))
+    expect(get).toHaveBeenCalledOnce()
   })
 
   it("sin VOD en esta versión, es un fallo", async () => {

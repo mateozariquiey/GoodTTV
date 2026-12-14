@@ -8,10 +8,11 @@ import {
   usePreviewVersion,
   useRefreshWhileVisible,
   useResource,
+  useVisibleStreamTokens,
 } from "@goodttv/interfaz"
-import { type ReactNode, useCallback, useEffect } from "react"
+import { type ReactNode, type Ref, useCallback, useEffect } from "react"
 import { Barra } from "./comun"
-import { Lista } from "./Inicio"
+import { Lista, precargarCanales } from "./Inicio"
 import { Refrescar } from "./Refrescar"
 import { routeHash } from "./rutas"
 
@@ -61,15 +62,17 @@ const Cifras = ({ category }: { readonly category: CategoryCard }) => (
 const Pantalla = ({
   alRefrescar,
   children,
+  ref,
   hidden,
   titulo,
 }: {
   readonly alRefrescar: () => Promise<unknown>
   readonly children: ReactNode
+  readonly ref?: Ref<HTMLDivElement>
   readonly hidden: boolean
   readonly titulo: string
 }) => (
-  <div className={hidden ? "pantalla pantalla--debajo" : "pantalla"}>
+  <div className={hidden ? "pantalla pantalla--debajo" : "pantalla"} ref={ref}>
     <Barra>
       <h1 className="barra__titulo">{titulo}</h1>
     </Barra>
@@ -147,10 +150,9 @@ export const Categoria = ({
   const load = useCallback(() => window.api.catalog.category(slug), [slug])
   const { refrescar, resource, retry } = useDirectorio(load, hidden)
   const found = resource.kind === "ready" ? resource.value : null
-  const previews = usePreviewVersion(
-    !hidden,
-    resource.kind === "ready" ? resource.updatedAt : undefined,
-  )
+  const loadedAt = resource.kind === "ready" ? resource.updatedAt : undefined
+  const previews = usePreviewVersion(!hidden, loadedAt)
+  const page = useVisibleStreamTokens(!hidden, loadedAt, { preload: precargarCanales })
   return (
     <Pantalla
       alRefrescar={() => {
@@ -158,6 +160,7 @@ export const Categoria = ({
         return refrescar()
       }}
       hidden={hidden}
+      ref={page}
       titulo={found?.category.name ?? t("Categorías")}
     >
       {resource.kind === "error" ? (

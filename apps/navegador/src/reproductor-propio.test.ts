@@ -2,7 +2,8 @@
 
 // useHlsPlayer (@goodttv/interfaz) con un hls.js falso: la recuperación de errores de medios, el margen que sobra,
 // retroceder dentro de la lista y el plazo de un canal que no arranca. Va aquí porque este paquete trae react-dom y jsdom.
-import { useHlsPlayer } from "@goodttv/interfaz"
+import { type Platform, PlatformContext, useHlsPlayer } from "@goodttv/interfaz"
+import { Events, FetchLoader } from "hls.js"
 import { act, createElement, useRef } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -14,13 +15,22 @@ const { FakeHls, players } = vi.hoisted(() => {
   class FakeHls {
     static Events = {
       ERROR: "error",
+      FRAG_BUFFERED: "fragBuffered",
       FRAG_LOADING: "fragLoading",
       LEVEL_LOADED: "levelLoaded",
+      LEVEL_UPDATED: "levelUpdated",
       MANIFEST_PARSED: "manifestParsed",
     }
     static ErrorTypes = { MEDIA_ERROR: "mediaError", NETWORK_ERROR: "networkError" }
     readonly calls: string[] = []
     readonly handlers = new Map<string, Handler[]>()
+    autoLevelCapping = -1
+    loadLevel = -1
+    readonly levels = [
+      { height: 360, width: 640 },
+      { height: 720, width: 1280 },
+      { height: 1080, width: 1920 },
+    ]
     latency = 0
     // El objetivo (5 s del final de la lista, con su edad), en 32.
     // Sin fragmentos: ← y → van al punto exacto (con ellos, al fotograma clave más cercano).
@@ -38,6 +48,9 @@ const { FakeHls, players } = vi.hoisted(() => {
     playingDate = null
     targetLatency: number | null = 5
     readonly config: {
+      abrController?: unknown
+      fLoader?: unknown
+      startOnSegmentBoundary?: boolean
       liveMaxLatencyDuration?: number
       liveSyncDuration?: number
       progressive?: boolean
@@ -52,6 +65,12 @@ const { FakeHls, players } = vi.hoisted(() => {
     }
     on(event: string, handler: Handler): void {
       this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler])
+    }
+    off(event: string, handler: Handler): void {
+      this.handlers.set(
+        event,
+        (this.handlers.get(event) ?? []).filter((each) => each !== handler),
+      )
     }
     once(event: string, handler: Handler): void {
       const once: Handler = (...args) => {
@@ -80,7 +99,10 @@ const { FakeHls, players } = vi.hoisted(() => {
   }
   return { FakeHls, players }
 })
-vi.mock("hls.js", () => ({ default: FakeHls }))
+vi.mock("hls.js", async (original) => {
+  const lib = await original<typeof import("hls.js")>()
+  return { ...lib, default: FakeHls, Events: { ...lib.Events, ...FakeHls.Events } }
+})
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -88,7 +110,7 @@ let root: Root | undefined
 let paused = false
 let phase = ""
 let current: ReturnType<typeof useHlsPlayer> | undefined
-let mode: "adaptativo" | "directo" = "adaptativo"
+let mode: "adaptativo" | "directo" | "sin-paradas" = "adaptativo"
 let canGoLive = true
 const Player = ({ channel }: { readonly channel: string }) => {
   const surface = useRef<HTMLDivElement>(null)
@@ -100,16 +122,23 @@ const Player = ({ channel }: { readonly channel: string }) => {
 const show = async (channel: string): Promise<void> => {
   await act(async () => root?.render(createElement(Player, { channel })))
 }
-const open = async () => {
+const open = async (platform?: Platform) => {
   const container = document.body.appendChild(document.createElement("div"))
   root = createRoot(container)
-  await show("a")
+  if (platform) {
+    const app = createElement(
+      PlatformContext,
+      { value: platform },
+      createElement(Player, { channel: "a" }),
+    )
+    await act(async () => root?.render(app))
+  } else await show("a")
   const player = players.at(-1)
   const video = container.querySelector("video")
   if (player === undefined || video === null) throw new Error("sin reproductor")
   // jsdom no reproduce: el estado del <video>, a mano (10 s vistos, búfer hasta el 20).
   Object.defineProperties(video, {
-    buffered: { value: { end: () => 20, length: 1, start: () => 0 } },
+    buffered: { configurable: true, value: { end: () => 20, length: 1, start: () => 0 } },
     currentTime: { value: 10, writable: true },
     paused: { get: () => paused },
     readyState: { value: 4 },
@@ -147,6 +176,7 @@ beforeEach(() => {
     })),
   )
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
   paused = false
   mode = "adaptativo"
@@ -186,6 +216,162 @@ describe("error fatal de medios", () => {
 })
 
 describe("carga progresiva", () => {
+  const extension = { hls: { loader: FetchLoader } }
+  const live = { details: { fragments: [{ url: "live.ts" }], live: true } }
+
+  it("aprovecha los primeros bytes en 360p manual sin cambiar a automático", async () => {
+    await open(extension)
+    try {
+      act(() => current?.setQuality("640x360@30"))
+      const manual = players.at(-1)
+      manual?.emit("levelUpdated", live)
+      expect(manual?.config.fLoader).toBeDefined()
+      expect(manual?.config.startOnSegmentBoundary).toBe(true)
+      expect(manual?.config.abrController).toBeUndefined()
+    } finally {
+      act(() => current?.setQuality(null))
+    }
+  })
+
+  it("arranca con el comienzo del primer fragmento, una sola vez y sin esperar al final", async () => {
+    const { player, video } = await open(extension)
+    video.currentTime = 0
+    let end = 2.01
+    Object.defineProperty(video, "buffered", {
+      value: { end: () => end, length: 1, start: () => 2 },
+    })
+    player.emit("levelUpdated", live)
+    expect(player.config.fLoader).toBeDefined()
+    expect(player.config.startOnSegmentBoundary).toBe(true)
+    player.emit(Events.BUFFER_APPENDED, {})
+    expect(video.currentTime).toBe(0)
+    end = 2.3
+    player.emit(Events.BUFFER_APPENDED, {})
+    expect(video.currentTime).toBeCloseTo(2.03)
+    video.currentTime = 0
+    player.emit(Events.BUFFER_APPENDED, {})
+    expect(video.currentTime).toBe(0)
+  })
+
+  it("no recoloca el vídeo si la persona ya se ha movido", async () => {
+    const { player, video } = await open(extension)
+    player.emit("levelUpdated", live)
+    Object.defineProperty(video, "buffered", {
+      value: { end: () => 19, length: 1, start: () => 5 },
+    })
+    player.emit(Events.BUFFER_APPENDED, {})
+    expect(video.currentTime).toBe(10)
+    expect(player.handlers.get(Events.BUFFER_APPENDED)).toHaveLength(0)
+  })
+
+  it("el atajo se desactiva al terminar el primer fragmento, también sin adelanto", async () => {
+    const { player } = await open(extension)
+    const initial = player.config.startOnSegmentBoundary
+    player.emit("levelUpdated", live)
+    player.emit(Events.FRAG_BUFFERED, { frag: { sn: 1, stats: {}, type: "main" } })
+    expect(player.handlers.get(Events.BUFFER_APPENDED)).toHaveLength(0)
+    expect(player.config.startOnSegmentBoundary).toBe(initial)
+  })
+
+  it("respeta el margen al arrancar con VOD aunque la lista siguiente ya sea de directo", async () => {
+    const { player } = await open(extension)
+    player.emit("levelUpdated", {
+      details: { fragments: [{ sn: 1, url: "/stream/vod/a" }], live: true },
+      level: 1,
+    })
+    expect(player.loadLevel).toBe(1)
+    player.emit("levelUpdated", live)
+    expect(player.loadLevel).toBe(-1)
+    expect(player.config.fLoader).toBeDefined()
+    expect(player.config.startOnSegmentBoundary).toBeUndefined()
+  })
+
+  it("en Sin paradas entrega bloques pequeños sin cambiar el punto de inicio", async () => {
+    mode = "sin-paradas"
+    const { player } = await open(extension)
+    expect(player.config.fLoader).toBeDefined()
+    player.emit("levelUpdated", live)
+    expect(player.handlers.has(Events.BUFFER_APPENDED)).toBe(false)
+    expect(player.config.startOnSegmentBoundary).toBeUndefined()
+  })
+
+  it("no descarta el último relleno aunque su lista ya anuncie el regreso del directo", async () => {
+    const { player } = await open(extension)
+    player.emit("levelUpdated", live)
+    const fill = [
+      { sn: 5, url: "live.ts" },
+      { sn: 6, url: "/stream/vod?u=parte" },
+    ]
+    player.emit("levelUpdated", { details: { fragments: fill, live: true }, level: 2 })
+    expect(player.loadLevel).toBe(2)
+    const mixed = {
+      details: {
+        fragments: [
+          ...fill,
+          { sn: 7, url: "/stream/vod?u=ultima" },
+          { sn: 8, url: "siguiente.ts" },
+        ],
+        live: true,
+      },
+      level: 2,
+    }
+    player.emit("levelUpdated", mixed)
+    for (const sn of [5, 6, 7])
+      player.emit("fragBuffered", { frag: { sn, stats: {}, type: "main" } })
+    player.emit("fragBuffered", { frag: { sn: 8, type: "audio" } })
+    expect(player.loadLevel).toBe(2)
+    player.emit("fragBuffered", { frag: { sn: 8, stats: {}, type: "main" } })
+    expect(player.loadLevel).toBe(-1)
+    player.emit("levelUpdated", mixed)
+    expect(player.loadLevel).toBe(-1)
+    player.emit("levelUpdated", {
+      details: { fragments: [{ sn: 9, url: "/stream/vod?u=de-nuevo" }] },
+      level: 1,
+    })
+    expect(player.loadLevel).toBe(1)
+  })
+
+  it("al abrir en el VOD coloca la primera imagen sin reproducir antes los segundos que sobran", async () => {
+    const { player, video } = await open(extension)
+    video.currentTime = 0
+    Object.defineProperty(video, "duration", { value: 20 })
+    player.emit("levelLoaded", {
+      details: { edge: 20, fragments: [{ duration: 10, url: "/stream/vod/a" }] },
+    })
+    fire(video, "loadedmetadata")
+    expect(video.currentTime).toBe(4)
+    video.currentTime = 0
+    fire(video, "loadedmetadata")
+    expect(video.currentTime).toBe(0)
+  })
+
+  it.each([
+    ["adaptativo", 16],
+    ["sin-paradas", 24],
+  ] as const)(
+    "no reinicia la descarga si el directo abre en el VOD (%s)",
+    async (selected, target) => {
+      mode = selected
+      const { player } = await open(extension)
+      act(() => {
+        player.emit("manifestParsed", {
+          firstLevel: 0,
+          levels: [{ frameRate: 30, height: 360, width: 640 }],
+        })
+        const details = {
+          edge: 30,
+          fragments: [{ duration: 10, url: "/stream/vod/a" }],
+          live: true,
+          startTimeOffset: -target,
+        }
+        player.emit("levelUpdated", { details, level: 0 })
+        player.emit("levelLoaded", { details })
+      })
+      expect(player.config.liveSyncDuration).toBe(target)
+      expect(player.calls).toEqual(["startLoad -1"])
+    },
+  )
+
   it("se queda con fMP4 (EXT-X-MAP), con el mismo margen que con MPEG-TS (hls.js 1.7.4, REN-4)", async () => {
     const { player: fmp4 } = await open()
     expect(fmp4.config.progressive).toBe(true)
@@ -476,6 +662,21 @@ describe("canal que no arranca", () => {
 // Entrar y salir de la cuadrícula sin cortar el vídeo (EXT-6, D42).
 describe("el reproductor cambia de pantalla", () => {
   const hook = { current: undefined as ReturnType<typeof useHlsPlayer> | undefined }
+  let resized: (() => void) | undefined
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(fn: () => void) {
+          resized = fn
+        }
+        observe() {}
+        disconnect() {
+          resized = undefined
+        }
+      },
+    )
+  })
   // Lo que esté esperando a que lo recojan se destruye: si no, lo recogería la prueba siguiente.
   afterEach(() => {
     act(() => root?.unmount())
@@ -525,6 +726,25 @@ describe("el reproductor cambia de pantalla", () => {
     expect(document.querySelector("section video")).toBe(video)
     expect(players).toHaveLength(1)
     expect(players[0]?.calls).not.toContain("destroy")
+  })
+
+  it("al entrar en una celda adapta la calidad a su tamaño y al salir quita el límite", async () => {
+    const video = await start()
+    const player = players[0]
+    let width = 400
+    vi.spyOn(video, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, width, width / 2),
+    )
+    expect(player?.autoLevelCapping).toBe(-1)
+    await render(Celda, "a", true)
+    expect(player?.autoLevelCapping).toBe(0)
+    width = 960
+    resized?.()
+    expect(player?.autoLevelCapping).toBe(1)
+    await render(Solo, "a", true)
+    expect(resized).toBeUndefined()
+    expect(player?.autoLevelCapping).toBe(-1)
+    expect(players).toHaveLength(1)
   })
 
   it("lo que hace después llega a la pantalla nueva", async () => {

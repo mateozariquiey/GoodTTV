@@ -3,21 +3,44 @@ import {
   formatAgo,
   formatClock,
   formatViewers,
+  loadVisibleImage,
   prefetchVod,
   t,
   useChannelVods,
+  useFirstVod,
   useIdioma,
   useUnfinishedVods,
+  vodPlayback,
   vodTileProgress,
 } from "@goodttv/interfaz"
 import { FilmStripIcon } from "@phosphor-icons/react"
 import { memo } from "react"
+import { android } from "../api"
 import { routeHash } from "./rutas"
 
 // Los vídeos de un canal (VOD-1 y COL-2), como la extensión (Videos.tsx) pero en la «lista con miniatura» de Inicio:
 // debajo de la ficha del canal (en su pestaña) y, debajo de un VOD, los demás del canal, con el que se ve marcado.
-// Encima, «Seguir viendo»: los suyos que tienes a medias. Cada uno dice si ya lo viste o por dónde ibas. Al empezar a tocarlo se pide ya su lista (vod-cache.ts), como precalentar un
-// directo.
+// Encima, «Seguir viendo»: los suyos que tienes a medias. Cada uno dice si ya lo viste o por dónde ibas.
+
+// Al confirmar el toque se adelanta también la ficha. Si ha abierto otro vídeo mientras llegaba
+// la URL, no descargar las listas del anterior.
+export const precalentarVideo = (id: string): void => {
+  prefetchVod(id)
+  prepararListas(id)
+}
+
+const prepararListas = (id: string): void => {
+  const origin = location.hash // una URL en caché puede llegar antes del clic
+  void vodPlayback(id)
+    .then((lista) => {
+      if (
+        !document.hidden &&
+        (location.hash === origin || location.hash === routeHash({ id, view: "vod" }))
+      )
+        android.vodPrecalentar(lista)
+    })
+    .catch(() => undefined)
+}
 
 type Video = Pick<VideoCard, "createdAt" | "id" | "seconds" | "thumbnail" | "title"> &
   Partial<Pick<VideoCard, "views">>
@@ -32,6 +55,7 @@ export const VideoItem = ({
   readonly video: Video
 }) => {
   const { ratio, seen } = vodTileProgress(video.id, current)
+  const preparar = useFirstVod(current ? null : video.id, prepararListas)
   const datos = [
     channel,
     formatAgo(video.createdAt),
@@ -40,7 +64,7 @@ export const VideoItem = ({
       : t("{n} visualizaciones", { n: formatViewers(video.views) }),
   ].filter((each) => each !== undefined && each !== "")
   return (
-    <li>
+    <li ref={preparar}>
       <a
         aria-current={current ? "page" : undefined}
         className={`directo video${current ? " video--actual" : ""}`}
@@ -48,14 +72,20 @@ export const VideoItem = ({
         // El que se está viendo no se vuelve a abrir: su dirección no lleva el segundo ni el directo del que se vino al
         // retroceder, y se perdía «Ir al directo».
         onClick={current ? (event) => event.preventDefault() : undefined}
-        onPointerDown={() => prefetchVod(video.id)}
+        data-vod-id={current ? undefined : video.id}
       >
         <span className="directo__miniatura">
           {video.thumbnail === null ? (
             // Twitch no hace la miniatura de una emisión hasta que acaba: sin ella, parecía rota.
             <FilmStripIcon aria-hidden="true" className="video__vacio" />
           ) : (
-            <img alt="" decoding="async" loading="lazy" src={video.thumbnail} />
+            <img
+              alt=""
+              data-src={video.thumbnail}
+              decoding="async"
+              key={video.thumbnail}
+              ref={loadVisibleImage}
+            />
           )}
           <span className="video__duracion">{formatClock(video.seconds)}</span>
           {current ? (

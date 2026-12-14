@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { Empalme, type EmpalmeEvent, type EmpalmeOptions, type Published } from "./empalme"
+import { AUDIO_ONLY_WANT } from "./playlist"
 import { NotLiveError, type VodSegment, type VodSource } from "./twitch-source"
 
 // Listas sintéticas. Índice común i ↔ PDT 12:00:00 + 2·i s, URL https://x/u{i}.ts (con una consulta propia de la
@@ -190,6 +191,76 @@ describe("arranque", () => {
     variants: [main, ...others],
   })
 
+  it.each(["vuelta", "anuncio", "lista congelada"])(
+    "en el DVR consulta solo la primera lista y recupera las otras ante %s",
+    async (cause) => {
+      vi.useFakeTimers()
+      let n = 100
+      let ad = false
+      let frozen = false
+      const backup = vi.fn()
+      const empalme = new Empalme({
+        channel: "x",
+        fetchPlaylist: async (url) => {
+          if (url === "embed") backup()
+          else if (ad) return playlist(n, null, A(3))
+          else if (!frozen) n++
+          return playlist(n, n, L(n, n + 4))
+        },
+        openSession: async (_channel, type) => opened(variant("1280x720", type)),
+        sources: ["site", "embed"],
+      })
+      created.push(empalme)
+      await empalme.start()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(backup).toHaveBeenCalled()
+      backup.mockClear()
+      empalme.standby()
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(backup).not.toHaveBeenCalled()
+      if (cause === "vuelta") empalme.newVisit()
+      if (cause === "anuncio") ad = true
+      if (cause === "lista congelada") frozen = true
+      await vi.advanceTimersByTimeAsync(5100)
+      expect(backup).toHaveBeenCalled()
+    },
+  )
+
+  it.each(["a", "c"])(
+    "en solo audio recupera los otros dos sondeos si se atasca %s",
+    async (slow) => {
+      vi.useFakeTimers()
+      const calls = new Set<string>()
+      let blocked = false
+      const empalme = new Empalme({
+        channel: "x",
+        sources: ["a", "b", "c", "d"],
+        want: AUDIO_ONLY_WANT,
+        openSession: async (_channel, type) => opened({ ...variant("audio_only", type), fps: 0 }),
+        fetchPlaylist: async (url) => {
+          calls.add(url)
+          if (blocked && url === slow) await new Promise((done) => setTimeout(done, 6500))
+          const n = Math.floor(Date.now() / 2000)
+          return playlist(n, n, L(n, n + 4))
+        },
+      })
+      created.push(empalme)
+      await empalme.start()
+      await vi.advanceTimersByTimeAsync(4100)
+      calls.clear()
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(calls).toEqual(new Set(["a", "c"]))
+      blocked = true
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(calls).toEqual(new Set(["a", "b", "c", "d"]))
+      blocked = false
+      await vi.advanceTimersByTimeAsync(10_000)
+      calls.clear()
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(calls).toEqual(new Set(["a", "c"]))
+    },
+  )
+
   it("abre las sesiones a la vez y publica con la primera que da directo, sin esperar a las demás", async () => {
     const order: string[] = []
     let releaseSite = (): void => undefined
@@ -362,14 +433,14 @@ describe("arranque", () => {
 })
 
 describe("sesiones por defecto", () => {
-  it("son site, embed, popout y, de respaldo, mobile_feed con platform android", () => {
+  it("prioriza mobile_feed@android (sin preroll) seguida de embed, site y popout", () => {
     const empalme = new Empalme({ channel: "x" })
     created.push(empalme)
     expect(empalme.sessionsForTests.map((s) => s.type)).toEqual([
-      "site",
-      "embed",
-      "popout",
       "mobile_feed@android",
+      "embed",
+      "site",
+      "popout",
     ])
   })
 })
@@ -593,6 +664,69 @@ describe("relleno con el VOD", () => {
     expect(shape(empalme.publishedForTests)).toBe("101 102 103 104 V V V 120 121 122 123 124")
   })
 
+  it("si falla una lectura del reloj al volver, no repite los segundos ya cubiertos por el VOD", async () => {
+    const time = probeWith(0)
+    let failed = false
+    const { empalme, embed } = await pause(
+      {
+        probe: async (url) => {
+          if (!failed && url.includes("u117.ts")) {
+            failed = true
+            throw new Error("no llegó la cabecera")
+          }
+          return time(url)
+        },
+      },
+      vodOf(4),
+    )
+    empalme.receive(embed, playlist(110, 117, [...A(5), ["D"], ...L(117, 124)]))
+    await tick()
+    expect(failed).toBe(true)
+    expect(shape(empalme.publishedForTests)).toBe("101 102 103 104 V V V 120 121 122 123 124")
+  })
+
+  it("una actualización fallida de la lista no descarta el punto de vuelta", async () => {
+    const vod = vodOf(4)
+    const { empalme, embed, events } = await pause({ probe: probeWith(0) }, vod)
+    vod.refresh = vi.fn(async () => undefined).mockRejectedValueOnce(new Error("sin lista"))
+    await tick()
+    empalme.receive(embed, playlist(110, 117, [...A(5), ["D"], ...L(117, 124)]))
+    await tick()
+    expect(events.filter((e) => e.ev === "relleno-reintento")).toHaveLength(1)
+    expect(shape(empalme.publishedForTests)).toBe("101 102 103 104 V V V 120 121 122 123 124")
+  })
+
+  it("si tampoco responde al reintento, deja paso al directo", async () => {
+    const vod = vodOf(4)
+    const { empalme, embed, events } = await pause({ probe: probeWith(0) }, vod)
+    vod.refresh = vi.fn(async () => {
+      throw new Error("sin lista")
+    })
+    await tick()
+    empalme.receive(embed, playlist(110, 117, [...A(5), ["D"], ...L(117, 124)]))
+    await tick()
+    expect(vod.refresh).toHaveBeenCalledTimes(2)
+    expect(events.filter((e) => e.ev === "relleno-error")).toHaveLength(1)
+    expect(shape(empalme.publishedForTests)).toBe("101 102 103 104 V V V 120D 121 122 123 124")
+  })
+
+  it("si no se puede leer el reloj de vídeo en ningún intento, descarta el solapamiento por la hora", async () => {
+    const time = probeWith(0)
+    const { empalme, embed, events } = await pause(
+      {
+        probe: async (url) => {
+          if (url.includes("u117.ts")) throw new Error("sin reloj")
+          return time(url)
+        },
+      },
+      vodOf(4),
+    )
+    empalme.receive(embed, playlist(110, 117, [...A(5), ["D"], ...L(117, 124)]))
+    await tick()
+    expect(events.filter((e) => e.ev === "relleno-error")).toHaveLength(1)
+    expect(shape(empalme.publishedForTests)).toBe("101 102 103 104 V V V 120D 121 122 123 124")
+  })
+
   it("con el recorte comprobado entra sin repetir ni saltar", async () => {
     const { empalme, embed } = await pause(
       { probe: probeWith(4), vodTrimmer: async (_url, from) => from },
@@ -630,8 +764,9 @@ describe("relleno con el VOD", () => {
     const vod = vodOf(4)
     for (const [k, segment] of vod.segments.entries())
       vod.segments[k] = { ...segment, pdt: t(100 + 5 * k) }
+    const probe = vi.fn(probeWith(0))
     const { empalme, events, sessions } = make({
-      probe: probeWith(0),
+      probe,
       sources: ["site", "embed"],
       vodSource: vod,
     })
@@ -645,15 +780,103 @@ describe("relleno con el VOD", () => {
     // Dos trozos antes del final del VOD (1020-1040), con su hora.
     expect(shape(empalme.publishedForTests)).toBe("V V")
     expect(empalme.publishedForTests.map((o) => o.pdt)).toEqual([t(110), t(115)])
+    expect(probe).not.toHaveBeenCalled()
     expect(empalme.status().filling).toBe(true)
     // Acaba el anuncio de entrada de site: su directo llega al final de lo publicado (1040 = índice 120).
     empalme.receive(site, playlist(55, 110, [...A(5), ["D"], ...L(110, 125)]))
     await tick()
     expect(shape(empalme.publishedForTests)).toBe("V V 120 121 122 123 124 125")
+    expect(probe).toHaveBeenCalledWith("https://v/vod2.ts", null)
+    expect(probe).toHaveBeenCalledTimes(2)
     // La hora sigue sin saltos del VOD al directo.
     expect(empalme.publishedForTests.at(2)?.pdt).toBe(t(120))
     expect(events.find((e) => e.ev === "relleno-fin")).toMatchObject({ saltoS: 0, seq: 120 })
     expect(events.some((e) => e.ev === "arranque-vod")).toBe(true)
+  })
+
+  it("al reintentar la vuelta, una lectura del VOD en vuelo solo corrige el reloj una vez", async () => {
+    vi.useFakeTimers()
+    const time = probeWith(0)
+    let failed = false
+    let resume: (() => void) | undefined
+    const waiting = new Promise<void>((done) => {
+      resume = done
+    })
+    const { empalme, sessions } = make({
+      probe: async (url) => {
+        if (url.includes("vod2.ts")) await waiting
+        else if (!failed) {
+          failed = true
+          throw new Error("sin reloj del directo")
+        }
+        return time(url)
+      },
+      sources: ["site"],
+      vodSource: vodOf(4),
+    })
+    const [site] = sessions
+    if (!site) throw new Error("sin sesión")
+    empalme.receive(site, playlist(50, null, A(5)))
+    await vi.advanceTimersByTimeAsync(5)
+    empalme.receive(site, playlist(55, 110, [...A(5), ["D"], ...L(110, 125)]))
+    await vi.advanceTimersByTimeAsync(5)
+    expect(failed).toBe(true)
+    expect(shape(empalme.publishedForTests)).toBe("V V")
+    resume?.()
+    await vi.advanceTimersByTimeAsync(5)
+    expect(shape(empalme.publishedForTests)).toBe("V V 120 121 122 123 124 125")
+  })
+
+  it("si el directo reaparece adelantado, conserva la hora al publicar más VOD y solo lo mide una vez", async () => {
+    vi.useFakeTimers()
+    const vod = vodOf(4)
+    const probe = vi.fn(probeWith(4))
+    const { empalme, sessions, events } = make({
+      fillPollMs: 500,
+      probe,
+      sources: ["site"],
+      vodSource: { ...vod, recordedAt: Date.parse(t(100)) },
+    })
+    const [site] = sessions
+    if (!site) throw new Error("sin sesión")
+    empalme.receive(site, playlist(50, null, A(5)))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probe).not.toHaveBeenCalled()
+    // Con 4 s de diferencia, el VOD llega al PTS 1044 y el directo vuelve en el 1050.
+    empalme.receive(site, playlist(55, 125, [...A(5), ["D"], ...L(125, 130)]))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(shape(empalme.publishedForTests)).toBe("V V")
+    vod.segments.push({ duration: 10, elapsed: 40, map: null, url: "https://v/vod4.ts" })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(shape(empalme.publishedForTests)).toBe("V V V 127 128 129 130")
+    expect(empalme.publishedForTests.slice(0, 3).map((o) => o.pdt)).toEqual([
+      t(110),
+      t(115),
+      t(120),
+    ])
+    expect(events.find((e) => e.ev === "relleno-fin")).toMatchObject({ saltoS: 0, seq: 127 })
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+
+  it("publica la lista recién leída al arrancar en el VOD y vuelve a pedirla en el siguiente sondeo", async () => {
+    vi.useFakeTimers()
+    const vod = { ...vodOf(4), refresh: vi.fn(async () => undefined) }
+    const { empalme, sessions } = make({
+      fillPollMs: 500,
+      probe: probeWith(0),
+      sources: ["site"],
+      vodSource: vod,
+    })
+    const [site] = sessions
+    if (!site) throw new Error("sin sesión")
+    empalme.receive(site, playlist(50, null, A(5)))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(shape(empalme.publishedForTests)).toBe("V V")
+    expect(vod.refresh).toHaveBeenCalledTimes(1)
+    vod.segments.push({ duration: 10, elapsed: 40, map: null, url: "https://v/vod4.ts" })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(shape(empalme.publishedForTests)).toBe("V V V")
+    expect(vod.refresh).toHaveBeenCalledTimes(2)
   })
 
   it("al empezar en el VOD sin hora en su lista, la saca de cuándo empezó a grabarse; sin eso, sin hora", async () => {
@@ -832,5 +1055,512 @@ describe("la conexión de los fragmentos, por adelantado", () => {
     empalme.receive(site, playlist(100, 100, L(100, 103)))
     await tick()
     expect(empalme.publishedForTests.length).toBeGreaterThan(0)
+  })
+})
+
+describe("arranque rápido y ABR en caliente", () => {
+  const variants = [
+    {
+      bandwidth: 3_500_000, // Twitch miente a la baja para 1080p60
+      codecs: "avc1.64002A,mp4a.40.2",
+      fps: 60,
+      name: "1080p60",
+      resolution: "1920x1080",
+      url: "https://v.example/1080.m3u8",
+    },
+    {
+      bandwidth: 1_100_000,
+      codecs: "avc1.4D401F,mp4a.40.2",
+      fps: 30,
+      name: "480p30",
+      resolution: "852x480",
+      url: "https://v.example/480.m3u8",
+    },
+    {
+      bandwidth: 500_000,
+      codecs: "avc1.4D401E,mp4a.40.2",
+      fps: 30,
+      name: "360p30",
+      resolution: "640x360",
+      url: "https://v.example/360.m3u8",
+    },
+  ]
+
+  it("pasa de vídeo a audio y vuelve con una sola maestra vigente, sin cruzar las sesiones", async () => {
+    vi.useFakeTimers()
+    const audio = {
+      bandwidth: 160_000,
+      fps: 0,
+      name: "audio_only",
+      resolution: "audio_only",
+      url: "https://v.example/audio.m3u8",
+    }
+    const openSession = vi.fn(async () => ({
+      ...audio,
+      audio,
+      broadcastId: "1",
+      expires: Date.now() / 1000 + 65,
+      variants,
+      fps: 30,
+      name: "480p30",
+      resolution: "852x480",
+      url: "https://v.example/480.m3u8",
+    }))
+    const fetchPlaylist = vi.fn(async (_url: string) => playlist(100, 100, L(100, 103)))
+    const options = {
+      channel: "x",
+      openSession,
+      fetchPlaylist,
+      sources: ["mobile_feed@android", "embed"],
+      staggerBackups: true,
+    }
+    const video = new Empalme(options)
+    const hidden = new Empalme({ ...options, want: audio })
+    const visible = new Empalme(options)
+    created.push(video, hidden, visible)
+    await video.start()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(video.forHandoff(null)).toBeUndefined()
+    const handoff = video.forHandoff(audio)
+    expect(handoff?.url).toBe(audio.url)
+    await hidden.start(false, handoff)
+    await vi.advanceTimersByTimeAsync(50)
+    const wanted = { fps: 30, resolution: "640x360" }
+    await visible.start(false, hidden.forHandoff(wanted))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(fetchPlaylist.mock.calls.map(([url]) => url)).toEqual([
+      "https://v.example/480.m3u8",
+      audio.url,
+      "https://v.example/360.m3u8",
+    ])
+    expect(openSession).toHaveBeenCalledTimes(1)
+    hidden.stop()
+    expect(hidden.forHandoff(wanted)).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(5100)
+    expect(video.forHandoff(audio)).toBeUndefined()
+    expect(openSession.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it("si falla la lista reutilizada, abre las sesiones de apoyo sin esperar", async () => {
+    vi.useFakeTimers()
+    const audio = {
+      bandwidth: 160_000,
+      fps: 0,
+      name: "audio_only",
+      resolution: "audio_only",
+      url: "https://v.example/antigua.m3u8",
+    }
+    const handoff = { ...audio, audio, broadcastId: "1", expires: 9_999_999_999, variants }
+    const openSession = vi.fn(async (_ch: string, type: string) => ({
+      ...handoff,
+      url: `https://v.example/${type}.m3u8`,
+    }))
+    const empalme = new Empalme({
+      channel: "x",
+      want: audio,
+      openSession,
+      fetchPlaylist: async (url) => {
+        if (url === audio.url) throw new Error("HTTP 403")
+        return playlist(100, 100, L(100, 103))
+      },
+      sources: ["mobile_feed@android", "embed"],
+      staggerBackups: true,
+    })
+    created.push(empalme)
+    await empalme.start(false, handoff)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(openSession.mock.calls.map(([, type]) => type)).toEqual(["embed"])
+    expect(empalme.lastPublished()).not.toBeNull()
+    expect(empalme.forHandoff(null)).toBeUndefined()
+  })
+
+  it("staggerBackups abre primero la sesión principal y escalona los respaldos tras empezar el directo", async () => {
+    vi.useFakeTimers()
+    const opened: string[] = []
+    const empalme = new Empalme({
+      channel: "x",
+      openSession: async (_ch, type) => {
+        opened.push(type)
+        return {
+          bandwidth: 1_400_000,
+          broadcastId: "1",
+          expires: 9_999_999_999,
+          fps: 30,
+          name: "480p30",
+          resolution: "852x480",
+          url: `https://v.example/${type}.m3u8`,
+          variants,
+        }
+      },
+      fetchPlaylist: async () => playlist(100, 100, L(100, 103)),
+      sources: ["mobile_feed@android", "embed", "site"],
+      staggerBackups: true,
+    })
+    created.push(empalme)
+    await empalme.start()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(opened).toEqual(["mobile_feed@android"])
+    // Tras el plazo de estabilización (4,5 s) + escalón (1,2 s) se abren los respaldos.
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(opened).toEqual(["mobile_feed@android", "embed", "site"])
+  })
+
+  it.each(["normal", "anuncio", "lenta", "en curso"])(
+    "al precalentar una sesión %s, espera al clic para abrir los respaldos y bajar vídeo",
+    async (estado) => {
+      vi.useFakeTimers()
+      const opened: string[] = []
+      const video: string[] = []
+      const fetchVod = vi.fn(
+        async (_url: string | URL | Request) => new Response(null, { status: 500 }),
+      )
+      const consultasVod = () => fetchVod.mock.calls.filter(([url]) => String(url).includes("gql."))
+      const empalme = new Empalme({
+        channel: "x",
+        deferVod: true,
+        fetch: fetchVod,
+        onPrefetchSegment: (url) => {
+          video.push(url)
+        },
+        openSession: async (_ch, type) => {
+          opened.push(type)
+          if (estado === "lenta" && type === "site")
+            await new Promise((done) => setTimeout(done, 20_000))
+          const first = variants[0]
+          if (!first) throw new Error("sin variante")
+          return {
+            ...first,
+            broadcastId: "1",
+            expires: 9_999_999_999,
+            url: `https://v.example/${type}.m3u8`,
+            variants,
+          }
+        },
+        fetchPlaylist: async (url) => {
+          if (estado === "en curso") await new Promise((done) => setTimeout(done, 200))
+          return estado === "anuncio" && url.includes("site")
+            ? playlist(100, null, A(3))
+            : playlist(100, 100, L(100, 103))
+        },
+        sources: ["site", "embed"],
+        staggerBackups: true,
+        vod: true,
+      })
+      created.push(empalme)
+      await empalme.start(true)
+      await vi.advanceTimersByTimeAsync(estado === "en curso" ? 50 : 8000)
+      expect(opened).toEqual(["site"])
+      expect(video).toEqual([])
+      expect(consultasVod()).toHaveLength(0)
+      empalme.prepareSegment()
+      empalme.prepareSegment()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(video).toHaveLength(estado === "anuncio" || estado === "lenta" ? 0 : 1)
+      expect(opened).toEqual(["site"])
+      expect(consultasVod()).toHaveLength(0)
+      empalme.newVisit()
+      // Si al pulsar ya conocemos la pausa, buscar la grabación a la vez que el otro directo.
+      expect(consultasVod()).toHaveLength(estado === "anuncio" ? 1 : 0)
+      await vi.advanceTimersByTimeAsync(250)
+      expect(video).toHaveLength(1)
+      if (estado === "anuncio" || estado === "lenta") expect(opened).toEqual(["site", "embed"])
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(opened).toEqual(["site", "embed"])
+      expect(video).toHaveLength(1)
+    },
+  )
+
+  it("staggerBackups abre los respaldos al instante si la sesión principal entra en anuncio", async () => {
+    vi.useFakeTimers()
+    const opened: string[] = []
+    const empalme = new Empalme({
+      channel: "x",
+      openSession: async (_ch, type) => {
+        opened.push(type)
+        return {
+          bandwidth: 1_400_000,
+          broadcastId: "1",
+          expires: 9_999_999_999,
+          fps: 30,
+          name: "480p30",
+          resolution: "852x480",
+          url: `https://v.example/${type}.m3u8`,
+          variants,
+        }
+      },
+      fetchPlaylist: async (u) =>
+        u.includes("mobile_feed") ? playlist(100, null, A(3)) : playlist(100, 100, L(100, 103)),
+      sources: ["mobile_feed@android", "embed", "site"],
+      staggerBackups: true,
+    })
+    created.push(empalme)
+    await empalme.start()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(opened).toEqual(["mobile_feed@android", "embed", "site"])
+  })
+
+  it("masterPlaylist coloca preferId primero y aplica suelos realistas de BANDWIDTH", async () => {
+    const empalme = new Empalme({
+      channel: "x",
+      openSession: async () => ({
+        bandwidth: 1_400_000,
+        broadcastId: "1",
+        expires: 9_999_999_999,
+        fps: 30,
+        name: "480p30",
+        resolution: "852x480",
+        url: "https://v.example/480.m3u8",
+        variants,
+      }),
+      fetchPlaylist: async () => playlist(100, 100, L(100, 103)),
+      sources: ["mobile_feed@android"],
+    })
+    created.push(empalme)
+    await empalme.start()
+    const master = empalme.masterPlaylist((v) => `/live?q=${v.resolution}@${v.fps}`, "852x480@30")
+    expect(master).not.toBeNull()
+    const urls = master?.split("\n").filter((l) => l.startsWith("/live")) ?? []
+    expect(urls[0]).toBe("/live?q=852x480@30")
+    expect(master).toContain("BANDWIDTH=6800000")
+    expect(master).toContain("BANDWIDTH=1400000")
+    expect(master).toContain("BANDWIDTH=650000")
+  })
+
+  it.each([
+    { disponible: true, pista: "1920x1080@60", primera: "852x480" },
+    { disponible: false, pista: "1920x1080@60", primera: "1920x1080" },
+    { disponible: true, pista: "640x360@30", primera: "640x360" },
+  ])(
+    "la primera maestra aprovecha la precarga si sigue disponible y cabe ($pista, $disponible)",
+    async ({ disponible, pista, primera }) => {
+      vi.useFakeTimers()
+      const cargar = vi.fn(() => () => disponible)
+      const firstVideo = variants[1]
+      if (!firstVideo) throw new Error("sin variante de 480p")
+      const empalme = new Empalme({
+        channel: "x",
+        onPrefetchSegment: cargar,
+        staggerBackups: true,
+        openSession: async () => ({
+          ...firstVideo,
+          broadcastId: "1",
+          expires: 9_999_999_999,
+          variants,
+        }),
+        fetchPlaylist: async () => playlist(100, 100, L(100, 103)),
+        sources: ["site", "embed"],
+      })
+      created.push(empalme)
+      await empalme.start(true)
+      await vi.advanceTimersByTimeAsync(100)
+      empalme.prepareSegment()
+      empalme.newVisit()
+      expect(cargar).toHaveBeenCalledOnce()
+      const first = (hint: string) =>
+        empalme
+          .masterPlaylist((v) => v.resolution, hint)
+          ?.split("\n")
+          .find((l) => !l.startsWith("#"))
+      expect(first(pista)).toBe(primera)
+      empalme.newVisit()
+      expect(first("1920x1080@60")).toBe("1920x1080")
+    },
+  )
+
+  it("switchQuality cambia de variante sin reabrir sesiones, conserva MEDIA-SEQUENCE y publica la ventana completa", async () => {
+    let opens = 0
+    const empalme = new Empalme({
+      channel: "x",
+      openSession: async () => {
+        opens++
+        return {
+          bandwidth: 1_400_000,
+          broadcastId: "1",
+          expires: 9_999_999_999,
+          fps: 30,
+          name: "480p30",
+          resolution: "852x480",
+          url: "https://v.example/480.m3u8",
+          variants,
+        }
+      },
+      fetchPlaylist: async (u) =>
+        u.includes("1080") ? playlist(100, 100, L(100, 106)) : playlist(100, 100, L(100, 104)),
+      sources: ["mobile_feed@android"],
+      want: { fps: 30, resolution: "852x480" },
+    })
+    created.push(empalme)
+    await empalme.start()
+    await tick()
+    const before = empalme.publishedForTests.map((o) => ({ n: o.n, seq: o.seq }))
+    expect(before.length).toBeGreaterThan(0)
+    expect(opens).toBe(1)
+
+    const switched = empalme.switchQuality({ fps: 60, resolution: "1920x1080" })
+    expect(switched).toBe(true)
+    expect(empalme.cachedPlaylistFor("852x480@30")).toContain("#EXTM3U")
+    await tick()
+    expect(opens).toBe(1) // cero llamadas nuevas a openSession (sin GQL ni usher)
+    const after = empalme.publishedForTests
+    // La numeración n sigue alineada con el seq anterior (sin saltos hacia atrás) e incluye el principio de la ventana.
+    const anchor = before.at(-1)
+    const sameSeq = after.find((o) => o.seq === anchor?.seq)
+    expect(sameSeq?.n).toBe(anchor?.n)
+    expect(after[0]?.seq).toBe(before[0]?.seq)
+  })
+
+  it("al recuperar una calidad mantiene las rutas ya publicadas, aunque cambie la lista de Twitch", async () => {
+    vi.useFakeTimers()
+    const low = { fps: 30, resolution: "852x480" }
+    let path = "inicial"
+    const empalme = new Empalme({
+      channel: "x",
+      fetchPlaylist: async () => {
+        const from = path === "hueco" ? 110 : 100
+        const to = path === "inicial" ? 104 : path === "hueco" || path === "final" ? 114 : 106
+        return playlist(from, from, L(from, to)).replaceAll("https://x/", `https://x/${path}/`)
+      },
+      openSession: async () => ({
+        ...low,
+        bandwidth: 1_100_000,
+        broadcastId: "1",
+        expires: 9_999_999_999,
+        name: "480p30",
+        url: "https://v.example/480.m3u8",
+        variants,
+      }),
+      sources: ["site"],
+      want: low,
+    })
+    created.push(empalme)
+    await empalme.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const first = empalme.publishedForTests.slice()
+    expect(first).toHaveLength(4)
+    path = "alta"
+    empalme.switchQuality({ fps: 60, resolution: "1920x1080" })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(empalme.publishedForTests[0]?.url).toContain("/alta/")
+    // Servir la petición en vuelo una única vez no borra el historial de rutas.
+    expect(empalme.cachedPlaylistFor("852x480@30")).toContain("/inicial/")
+    expect(empalme.cachedPlaylistFor("852x480@30")).toBeNull()
+    await vi.advanceTimersByTimeAsync(3000)
+    path = "nueva"
+    empalme.switchQuality(low)
+    await vi.advanceTimersByTimeAsync(0)
+    for (const old of first) {
+      expect(empalme.publishedForTests.find((s) => s.n === old.n)?.url).toBe(old.url)
+    }
+    expect(empalme.publishedForTests.at(-1)?.url).toContain("/nueva/")
+    // Tras un hueco, 110 ya no está a diez números de 100. La variante que sí trae lo que
+    // faltaba no puede rellenar ese hueco hacia atrás con números ya usados.
+    path = "hueco"
+    await vi.advanceTimersByTimeAsync(2100)
+    const gap = empalme.publishedForTests.find((s) => s.discontinuity)
+    expect(gap?.seq).toBe(110)
+    path = "final"
+    empalme.switchQuality({ fps: 60, resolution: "1920x1080" })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(empalme.publishedForTests[0]).toMatchObject({ n: gap?.n, seq: 110 })
+    expect(empalme.playlist()).toContain("#EXT-X-DISCONTINUITY-SEQUENCE:1")
+  })
+
+  it("precarga una sola vez el fragmento en el que va a empezar el reproductor", () => {
+    const prefetched: string[] = []
+    const { empalme, sessions } = make({
+      onPrefetchSegment: (url) => {
+        prefetched.push(url)
+      },
+      sources: ["site"],
+    })
+    const [site] = sessions
+    if (site === undefined) throw new Error("sin sesión")
+    empalme.receive(site, playlist(100, 100, [...L(100, 103), ["p", 104]]))
+    expect(empalme.playlist()).toContain("#EXT-X-START:TIME-OFFSET=-5.000")
+    expect(prefetched).toEqual(["https://x/u102.ts?s=100"])
+    empalme.receive(site, playlist(101, 101, [...L(101, 104), ["p", 105]]))
+    expect(prefetched).toHaveLength(1)
+  })
+
+  it("Media3 empieza en el penúltimo aunque esté en curso y respeta el margen de Sin paradas", () => {
+    for (const [seconds, offset, file] of [
+      [null, "3.999", "pf115.ts"],
+      [24, "24.000", "u105.ts?s=100"],
+    ] as const) {
+      const prefetch = vi.fn()
+      const { empalme, sessions } = make({
+        onPrefetchSegment: prefetch,
+        sources: ["site"],
+        startAtKeyframe: true,
+        startBackSeconds: seconds,
+      })
+      const [site] = sessions
+      if (site === undefined) throw new Error("sin sesión")
+      empalme.receive(site, playlist(100, 100, [...L(100, 114), ["p", 115], ["p", 116]]))
+      // Al volver del audio se puede necesitar una hora de antes de la parada.
+      expect(empalme.publishedForTests[0]?.seq).toBe(100)
+      expect(empalme.playlist()).toContain(`#EXT-X-START:TIME-OFFSET=-${offset}`)
+      expect(prefetch).toHaveBeenCalledWith(`https://x/${file}`, null)
+    }
+  })
+
+  it("switchQuality no interrumpe un relleno VOD activo y mantiene las discontinuidades monótonas", async () => {
+    const vodSource: VodSource = {
+      recordedAt: Date.parse(t(100)),
+      refresh: async () => undefined,
+      segments: [
+        { duration: 10, elapsed: 0, map: null, pdt: t(100), url: "https://v.example/vod0.ts" },
+        { duration: 10, elapsed: 10, map: null, pdt: t(105), url: "https://v.example/vod1.ts" },
+      ],
+    }
+    const { empalme, sessions } = make({
+      probe: probeWith(),
+      sources: ["site"],
+      vod: true,
+      vodSource,
+      want: { fps: 30, resolution: "852x480" },
+    })
+    const [site] = sessions
+    if (site === undefined) throw new Error("sin sesión")
+    empalme.receive(site, playlist(100, 100, L(100, 103)))
+    empalme.receive(site, playlist(104, null, A(3)))
+    await tick()
+    expect(empalme.status().filling).toBe(true)
+    const beforeLen = empalme.publishedForTests.length
+    expect(empalme.switchQuality({ fps: 60, resolution: "1920x1080" })).toBe(false)
+    expect(empalme.publishedForTests.length).toBeGreaterThanOrEqual(beforeLen)
+  })
+
+  it("staggerBackups adelanta los respaldos al instante si la primaria entra en anuncio tras publicar", async () => {
+    vi.useFakeTimers()
+    const opened: string[] = []
+    let ad = false
+    const empalme = new Empalme({
+      channel: "x",
+      openSession: async (_ch, type) => {
+        opened.push(type)
+        return {
+          bandwidth: 1_400_000,
+          broadcastId: "1",
+          expires: 9_999_999_999,
+          fps: 30,
+          name: "480p30",
+          resolution: "852x480",
+          url: `https://v.example/${type}.m3u8`,
+          variants,
+        }
+      },
+      fetchPlaylist: async () => (ad ? playlist(105, null, A(3)) : playlist(100, 100, L(100, 103))),
+      sources: ["mobile_feed@android", "embed", "site"],
+      staggerBackups: true,
+    })
+    created.push(empalme)
+    await empalme.start()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(opened).toEqual(["mobile_feed@android"])
+    // Al siguiente sondeo (2 s, antes del plazo de 4,5 s), la primaria entra en anuncio: respaldos inmediatos.
+    ad = true
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(opened).toEqual(["mobile_feed@android", "embed", "site"])
   })
 })

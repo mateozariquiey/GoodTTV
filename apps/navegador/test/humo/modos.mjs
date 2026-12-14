@@ -119,9 +119,12 @@ const run = async (name, launch) => {
       [
         "arranque-vod",
         "error-servidor",
+        "nueva-emision",
         "pausa-simulada",
+        "relleno-error",
         "relleno-fin",
         "relleno-inicio",
+        "relleno-reintento",
         "vod-error",
       ].includes(event.ev),
     )

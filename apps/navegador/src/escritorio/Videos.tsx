@@ -2,16 +2,18 @@ import type { VideoCard } from "@goodttv/contratos"
 import {
   formatAgo,
   formatClock,
-  prefetchVod,
+  loadVisibleImage,
   prefetchVodMaster,
   t,
   useChannelVods,
+  useFirstVod,
   useIdioma,
   useUnfinishedVods,
   vodTileProgress,
 } from "@goodttv/interfaz"
 import { FilmStripIcon } from "@phosphor-icons/react"
 import { memo } from "react"
+import { warmVod } from "./prewarm"
 import { routeHash } from "./routes"
 
 // Los vídeos de un canal (VOD-1 y COL-2): debajo de la ficha del canal, o en su sitio si no está en directo, y debajo
@@ -29,18 +31,18 @@ export const VideoTile = ({
     Partial<Pick<VideoCard, "views">>
 }) => {
   const { ratio, seen } = vodTileProgress(video.id, current)
+  const prepare = useFirstVod(current ? null : video.id, prefetchVodMaster)
   return (
     <a
       aria-current={current ? "page" : undefined}
       className="video-tile"
+      data-vod-id={current ? undefined : video.id}
       href={routeHash({ id: video.id, view: "vod" })}
       // El que se está viendo no se vuelve a abrir: su dirección no lleva el segundo ni el directo del que se vino al
       // retroceder, y se perdía «Ir al directo».
       onClick={current ? (event) => event.preventDefault() : undefined}
-      onPointerEnter={() => {
-        prefetchVod(video.id)
-        prefetchVodMaster(video.id)
-      }}
+      onFocus={current ? undefined : () => warmVod(video.id)}
+      ref={prepare}
       title={video.title}
     >
       <span className="video-tile__picture">
@@ -48,7 +50,13 @@ export const VideoTile = ({
           // Twitch no hace la miniatura de una emisión hasta que acaba: sin ella, la tarjeta parecía rota.
           <FilmStripIcon aria-hidden="true" className="video-tile__empty" />
         ) : (
-          <img alt="" decoding="async" loading="lazy" src={video.thumbnail} />
+          <img
+            alt=""
+            data-src={video.thumbnail}
+            decoding="async"
+            key={video.thumbnail}
+            ref={loadVisibleImage}
+          />
         )}
         <span className="video-tile__length">{formatClock(video.seconds)}</span>
         {current ? (

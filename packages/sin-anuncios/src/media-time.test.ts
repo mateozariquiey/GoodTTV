@@ -8,6 +8,7 @@ import {
   trimTs,
   unwrap,
 } from "./media-time"
+import { probeTime } from "./twitch-source"
 
 // --- TS sintético: PAT (PMT en 0x1000), PMT, PES de vídeo con PTS y una NAL, y un PES de audio. ---
 const packet = (pid: number, start: boolean, payload: readonly number[] = []): Uint8Array => {
@@ -70,6 +71,23 @@ const pids = (bytes: Uint8Array): number[] =>
   )
 
 describe("MPEG-TS", () => {
+  it("solo amplía la lectura cuando el PTS cae fuera del primer rango", async () => {
+    const ranges: (string | null)[] = []
+    const bytes = new Uint8Array(16 * 1024)
+    bytes.set(stream(0x65), 9000)
+    const red = (async (_input, init) => {
+      const range = new Headers(init?.headers).get("Range")
+      ranges.push(range)
+      return new Response(range === "bytes=0-8191" ? bytes.slice(0, 8192) : bytes)
+    }) as typeof fetch
+    expect(await probeTime("https://v/tarde.ts", null, red)).toBe(10)
+    expect(ranges).toEqual(["bytes=0-8191", "bytes=0-262143"])
+    ranges.length = 0
+    bytes.set(stream(0x65))
+    expect(await probeTime("https://v/pronto.ts", null, red)).toBe(10)
+    expect(ranges).toEqual(["bytes=0-8191"])
+  })
+
   it("lee el PTS del primer PES de vídeo", () => {
     expect(firstVideoPts(stream(0x65))).toBeCloseTo(10, 3)
   })
@@ -136,6 +154,17 @@ const chunk = (seconds: number, sync = false): number[] => [
 
 describe("fMP4", () => {
   const video = fmp4VideoTrack(init)
+
+  it("lee en paralelo la pista completa y el principio del trozo", async () => {
+    const requests: (string | null)[] = []
+    const red = (async (input, config) => {
+      requests.push(new Headers(config?.headers).get("Range"))
+      return new Response(String(input).endsWith("init") ? init : new Uint8Array(chunk(1234.5)))
+    }) as typeof fetch
+    const result = probeTime("https://v/parte", "https://v/init", red)
+    expect(requests).toEqual(["bytes=0-8191", null])
+    expect(await result).toBe(1234.5)
+  })
 
   it("encuentra la pista de vídeo y su escala (no la de audio)", () => {
     expect(video).toEqual({ id: 1, timescale: 90_000 })

@@ -8,7 +8,15 @@ import {
   SpeakerHighIcon,
   SpeakerSimpleXIcon,
 } from "@phosphor-icons/react"
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from "react"
+import {
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 
 // Lo que comparten los controles del reproductor de la extensión: el canal (ChannelView), el VOD (VodView) y la barra
 // de la cuadrícula (GridView). Son para el ratón y el teclado; los de Android, para el dedo, van aparte
@@ -16,6 +24,17 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, use
 
 const IDLE_MS = 3000
 const DOUBLE_CLICK_MS = 220
+
+// En una ventana estrecha, la lista de vídeos y el chat se desplazan con la página. Al abrir otro
+// vídeo debajo de la ficha, volver al reproductor antes de que el navegador ancle el scroll al chat.
+export const usePlayerSurface = (source: string) => {
+  const surface = useRef<HTMLDivElement>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: solo al cambiar de canal o de vídeo.
+  useLayoutEffect(() => {
+    surface.current?.scrollIntoView?.({ block: "start", behavior: "instant" })
+  }, [source])
+  return surface
+}
 
 // Los controles se despiertan al mover el ratón sobre el vídeo (wake) y se duermen solos a los IDLE_MS, o al salir el
 // ratón (sleep). Quien los usa decide además cuándo se quedan a la vista (en pausa, con un menú abierto).

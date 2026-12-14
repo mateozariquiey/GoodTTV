@@ -11,8 +11,8 @@ import { LOGIN } from "./comun"
 import { createConexiones } from "./conexiones"
 import { Empalme, type EmpalmeEvent, type EmpalmeOptions } from "./empalme"
 import { type Bytes, firstVideoPts, fmp4FirstVideoTime, trimFmp4, trimTs } from "./media-time"
-import { AUDIO_ONLY, type Want } from "./playlist"
-import { type Fetch, getBytes, HttpError, videoTrackOf } from "./twitch-source"
+import { AUDIO_ONLY, type Variant, type Want } from "./playlist"
+import { type Fetch, getBytes, HttpError, prefetchTokens, videoTrackOf } from "./twitch-source"
 
 // Modos de retraso (LatencyMode en los contratos de cada app) y lo que cambia en el empalme.
 const MODES = {
@@ -26,6 +26,8 @@ const modeOf = (value: string | null): Mode =>
 const QUALITY = /^(\d{2,5}x\d{2,5}|audio_only)@(\d{1,3})$/
 const VISIT = /^[a-z0-9]{1,40}$/ // una por reproductor creado en la página
 const IDLE_MS = 30_000
+// Sin llegar a abrir el canal, basta un plazo corto. La limpieza se ejecuta cada cinco segundos.
+const WARM_IDLE_MS = 5000
 // El de antes de un cambio de calidad, sin peticiones de su reproductor durante esto, se para (ver ensure).
 const OUTGOING_IDLE_MS = 10_000
 // Cuánto se retiene una petición de la lista hasta que haya un fragmento nuevo. Largo para que una espera del relleno
@@ -43,11 +45,19 @@ export type DirectoEmpalme = Pick<
   | "liveSegmentDuration"
   | "newVisit"
   | "playlist"
+  | "prepareSegment"
+  | "standby"
   | "start"
   | "status"
   | "stop"
   | "waitFor"
->
+> &
+  Partial<
+    Pick<
+      Empalme,
+      "forHandoff" | "cachedPlaylistFor" | "hasVariants" | "masterPlaylist" | "switchQuality"
+    >
+  >
 
 export type SimulatedPause = {
   readonly atStart: boolean
@@ -70,6 +80,10 @@ export type DirectoOptions = {
   // nativa. Si no, el fetch global.
   readonly fetch?: Fetch
   readonly log?: (event: EmpalmeEvent) => void
+  // Precarga especulativa del primer fragmento en cuanto llega la primera lista de medios.
+  readonly onPrefetchSegment?: EmpalmeOptions["onPrefetchSegment"]
+  // Media3 empieza en el fotograma clave anterior. hls.js puede empezar entre dos fotogramas clave.
+  readonly startAtKeyframe?: boolean
   readonly simulatedPause?: SimulatedPause | null
   readonly createEmpalme?: (options: EmpalmeOptions) => DirectoEmpalme
 }
@@ -90,18 +104,26 @@ type Active = {
   readonly login: string
   readonly mode: Mode
   readonly quality: string | null
+  forReturn?: boolean
   lastUse: number
   visit: string | null
-  served: { readonly visit: string; readonly n: number } | null // la última lista entregada y a qué reproductor
+  // La última lista entregada y a qué reproductor (y calidad en ABR, para no bloquear el primer pedido de otra calidad).
+  served: { readonly n: number; readonly quality: string | null; readonly visit: string } | null
 }
 
 // Los trozos salen de fetch o de recortarlos en memoria: siempre sobre un ArrayBuffer, aunque Bytes no lo diga.
-const reply = (status: number, type: string, body?: string | Bytes): Response =>
+const reply = (
+  status: number,
+  type: string,
+  body?: string | Bytes,
+  extraHeaders: Readonly<Record<string, string>> = {},
+): Response =>
   new Response((body as string | Uint8Array<ArrayBuffer> | undefined) ?? null, {
     headers: {
       "cache-control": "no-store",
       "content-type": type,
       "x-content-type-options": "nosniff",
+      ...extraHeaders,
     },
     status,
   })
@@ -116,8 +138,10 @@ export const createDirecto = ({
   createEmpalme = (options) => new Empalme(options),
   fetch: red = (input, init) => fetch(input, init),
   log = () => undefined,
+  onPrefetchSegment,
+  startAtKeyframe = false,
   simulatedPause = null,
-}: DirectoOptions = {}): Directo => {
+}: DirectoOptions = {}): Directo & { readonly cerrarVisita: (visit: string) => void } => {
   const conexiones = createConexiones(red)
   let active: Active | undefined
   let warm: Active | undefined // precalentado (ver prewarm)
@@ -159,6 +183,22 @@ export const createDirecto = ({
     outgoing = undefined
   }
 
+  // Android avisa al soltar uno de los dos reproductores. Una petición que ya estaba en camino
+  // no debe volver a abrirlo, incluso si se canceló antes de que llegara la primera lista.
+  const retired: string[] = []
+  const cerrarVisita = (visit: string): void => {
+    if (!VISIT.test(visit) || retired.includes(visit)) return
+    retired.push(visit)
+    if (retired.length > 4) retired.shift() // bastan los dos últimos relevos de ida y vuelta
+    if (outgoing?.visit === visit) stopOutgoing()
+    else if (active?.visit === visit) {
+      // Se canceló el cambio. El de antes sigue sonando en la misma visita y con su margen.
+      stopActive()
+      active = outgoing
+      outgoing = undefined
+    }
+  }
+
   const matches = (
     stream: Active | undefined,
     login: string,
@@ -172,34 +212,52 @@ export const createDirecto = ({
     return quality === null ? stream.quality === null : current === quality
   }
 
+  const parseWant = (quality: string | null): Want | null => {
+    const match = quality === null ? null : QUALITY.exec(quality)
+    return match === null ? null : { fps: Number(match[2]), resolution: match[1] ?? "" }
+  }
+
   const create = (
     login: string,
     quality: string | null,
     mode: Mode,
     visit: string | null,
+    initialQuality: string | null = quality,
+    prewarming = false,
+    from?: DirectoEmpalme,
   ): Active => {
-    const match = quality === null ? null : QUALITY.exec(quality)
-    const want: Want | null =
-      match === null ? null : { fps: Number(match[2]), resolution: match[1] ?? "" }
+    const want = parseWant(initialQuality)
     const settings = MODES[mode]
     // En solo audio, sin el relleno con el VOD: sus trozos son de vídeo, y se sitúan por la imagen. En una pausa de
     // anuncios en todas las sesiones, silencio, como en el modo directo.
     const audioOnly = want?.resolution === AUDIO_ONLY
+    const fastStart = simulatedPause?.atStart !== true
+    const handoff = fastStart ? from?.forHandoff?.(want) : undefined
     conexiones.abrir()
     const empalme = createEmpalme({
       channel: login,
+      deferVod: fastStart,
       fetch: red,
       fillSlack: settings.fillSlack,
       log: (event) => log({ ...event, canal: login }),
       onListOpened: conexiones.listaAbierta,
+      // Al precalentar, Empalme reserva la descarga hasta que el reproductor reclame el canal.
+      // En un relevo manda la hora de lo que ya suena. El fragmento del arranque normal puede ser otro.
+      ...(onPrefetchSegment === undefined ||
+      handoff !== undefined ||
+      (visit === null && !prewarming)
+        ? {}
+        : { onPrefetchSegment }),
       simulatedPause,
+      staggerBackups: fastStart,
+      startAtKeyframe,
       startBackSeconds: settings.startBackSeconds,
       vod: settings.vod && !audioOnly,
       vodTrimmer: trimVod,
       vodUrl,
       want,
     })
-    void empalme.start()
+    void empalme.start(prewarming, handoff)
     return { empalme, lastUse: Date.now(), login, mode, quality, served: null, visit }
   }
 
@@ -212,6 +270,7 @@ export const createDirecto = ({
     quality: string | null,
     mode: Mode,
     visit: string | null,
+    initialQuality: string | null = quality,
   ): Active => {
     if (visit !== null && outgoing?.visit === visit && matches(outgoing, login, quality, mode)) {
       outgoing.lastUse = Date.now()
@@ -220,7 +279,9 @@ export const createDirecto = ({
     const previous: Active | undefined = active // sin el estrechamiento de matches()
     if (!matches(active, login, quality, mode)) {
       const sameChannel = previous?.login === login && previous.mode === mode
-      if (sameChannel && previous?.visit != null && visit !== null && previous.visit !== visit) {
+      const handoff =
+        sameChannel && previous?.visit != null && visit !== null && previous.visit !== visit
+      if (handoff) {
         stopOutgoing()
         outgoing = previous
         active = undefined
@@ -231,7 +292,18 @@ export const createDirecto = ({
       if (matches(warm, login, quality, mode)) {
         active = warm // ya precalentado: con parte del arranque hecho
         warm = undefined
-      } else active = create(login, quality, mode, visit)
+        active.visit = visit
+        active.empalme.newVisit()
+      } else
+        active = create(
+          login,
+          quality,
+          mode,
+          visit,
+          initialQuality,
+          false,
+          handoff ? previous.empalme : undefined,
+        )
     }
     active.lastUse = Date.now()
     if (visit !== null && visit !== active.visit) {
@@ -243,23 +315,35 @@ export const createDirecto = ({
 
   // Precalentar: abre ya, sin parar el que suena, el empalme de un canal que probablemente se va a abrir (el ratón se
   // para encima o el foco se queda en él). Si se abre, pasa a ser el activo con el directo ya publicado; si no, se para
-  // como cualquier otro sin peticiones (IDLE_MS). Uno solo a la vez.
-  const prewarm = (login: string, quality: string | null, mode: Mode): void => {
+  // tras unos segundos sin peticiones (WARM_IDLE_MS). Uno solo a la vez.
+  const prewarm = (
+    login: string,
+    quality: string | null,
+    mode: Mode,
+    initialQuality: string | null,
+    query: URLSearchParams,
+  ): void => {
+    const forReturn = query.get("volver") === "1"
     if (matches(active, login, quality, mode)) {
       active.lastUse = Date.now()
+      if (forReturn) active.empalme.standby()
       return
     }
     if (!matches(warm, login, quality, mode)) {
       stopWarm()
-      warm = create(login, quality, mode, null)
+      warm = create(login, quality, mode, null, initialQuality, true)
       log({ canal: login, ev: "precalentado" })
     }
     warm.lastUse = Date.now()
+    // Si se abrió un enlace al DVR, no hay empalme activo. Conservar este entre avisos (20 s).
+    if (forReturn) warm.forReturn = true
+    if (query.get("pulsado") === "1") warm.empalme.prepareSegment()
   }
 
   const idle = setInterval(() => {
     if (active !== undefined && Date.now() - active.lastUse > IDLE_MS) stopActive()
-    if (warm !== undefined && Date.now() - warm.lastUse > IDLE_MS) stopWarm()
+    if (warm !== undefined && Date.now() - warm.lastUse > (warm.forReturn ? IDLE_MS : WARM_IDLE_MS))
+      stopWarm()
     if (outgoing !== undefined && Date.now() - outgoing.lastUse > OUTGOING_IDLE_MS) stopOutgoing()
   }, 5000)
   unref(idle)
@@ -303,21 +387,29 @@ export const createDirecto = ({
     return new Response(upstream.body, { headers, status: upstream.status })
   }
 
+  const waitReady = async (
+    stream: Active,
+    done: () => boolean,
+    signal: AbortSignal | undefined,
+  ): Promise<void> => {
+    const started = Date.now()
+    while (
+      !done() &&
+      !stream.empalme.status().offline &&
+      Date.now() - started < 20_000 &&
+      signal?.aborted !== true &&
+      (stream === active || stream === outgoing)
+    ) {
+      await stream.empalme.changed(Math.min(1000, 20_000 - (Date.now() - started)), signal)
+    }
+  }
+
   // Espera a que haya algo publicado (o a saber que el canal no emite) antes de responder: contesta en cuanto el
   // empalme cambia, sin sondear.
   const serveInfo = async (stream: Active, signal: AbortSignal | undefined): Promise<Response> => {
     const started = Date.now()
-    let status = stream.empalme.status()
-    while (
-      status.published === 0 &&
-      !status.offline &&
-      Date.now() - started < 20_000 &&
-      signal?.aborted !== true &&
-      stream === active // si se paró (otro canal), changed() ya no espera: el bucle no cedería el hilo
-    ) {
-      await stream.empalme.changed(Math.min(1000, 20_000 - (Date.now() - started)), signal)
-      status = stream.empalme.status()
-    }
+    await waitReady(stream, () => stream.empalme.status().published > 0, signal)
+    const status = stream.empalme.status()
     log({ canal: stream.login, ev: "info", ms: Date.now() - started, publicados: status.published })
     return reply(
       200,
@@ -326,44 +418,179 @@ export const createDirecto = ({
     )
   }
 
-  // Recarga bloqueante: hls.js pide _HLS_msn=N y la respuesta espera a que exista el fragmento N. Sin _HLS_msn, si ese
-  // mismo reproductor (visita) ya tiene lo último, también se espera a algo nuevo: es como pregunta hls.js tras una
-  // respuesta sin novedades, y si vuelve a recibir la misma lista no pregunta otra vez hasta pasados 6,5 s.
-  const servePlaylist = async (
+  // Lista maestra HLS multi-calidad para ABR nativo (Media3 y hls.js): contesta en cuanto usher abre las variantes,
+  // sin esperar a la primera lista de medios. Cada variante apunta a /stream/<canal>/live.m3u8?…&abr=1.
+  const serveMaster = async (
     stream: Active,
     query: URLSearchParams,
     signal: AbortSignal | undefined,
   ): Promise<Response> => {
-    const msn = Number(query.get("_HLS_msn"))
+    const started = Date.now()
+    await waitReady(
+      stream,
+      () => stream.empalme.hasVariants?.() ?? stream.empalme.status().published > 0,
+      signal,
+    )
+    stream.lastUse = Date.now()
+    const status = stream.empalme.status()
+    if (status.offline) return reply(404, TEXT)
     const visit = query.get("visita")
-    if (Number.isFinite(msn) && msn > 0) await stream.empalme.waitFor(msn, BLOCK_MS, signal)
-    else if (visit !== null && stream.served?.visit === visit) {
+    const hueco = query.get("hueco")
+    const buildUrl = (variant: Variant): string => {
+      const params = new URLSearchParams({
+        abr: "1",
+        modo: stream.mode,
+        q: `${variant.resolution}@${variant.fps}`,
+      })
+      if (visit !== null && VISIT.test(visit)) params.set("visita", visit)
+      if (hueco !== null) params.set("hueco", hueco)
+      return `/stream/${stream.login}/live.m3u8?${params}`
+    }
+    const prefer = query.get("q0")
+    const preferId =
+      prefer !== null && QUALITY.test(prefer) ? prefer : stream.empalme.status().quality
+    const text = stream.empalme.masterPlaylist?.(buildUrl, preferId) ?? null
+    if (text === null) return reply(503, TEXT)
+    log({ canal: stream.login, ev: "master", ms: Date.now() - started })
+    return reply(200, "application/vnd.apple.mpegurl", text)
+  }
+
+  // Recarga bloqueante: hls.js pide _HLS_msn=N y la respuesta espera a que exista el fragmento N. Sin _HLS_msn, si ese
+  // mismo reproductor (visita) ya tiene lo último de esa calidad, también se espera a algo nuevo: es como pregunta hls.js
+  // tras una respuesta sin novedades, y si vuelve a recibir la misma lista no pregunta otra vez hasta pasados 6,5 s.
+  const servePlaylist = async (
+    stream: Active,
+    query: URLSearchParams,
+    signal: AbortSignal | undefined,
+    abrQuality: string | null = null,
+  ): Promise<Response> => {
+    const msn = Number(query.get("_HLS_msn"))
+    const hasMsn = Number.isFinite(msn) && msn > 0
+    const waitFirst = query.get("esperar") === "1" || abrQuality !== null
+    if (abrQuality !== null) {
+      const status = stream.empalme.status()
+      const activeQ = status.playing ?? status.quality
+      // Una recarga tardía con _HLS_msn de una variante anterior (dentro de la ventana breve tras el cambio) no debe
+      // revertir un cambio ABR recién hecho.
+      if (hasMsn && activeQ !== null && activeQ !== abrQuality) {
+        const cached = stream.empalme.cachedPlaylistFor?.(abrQuality)
+        if (cached !== null && cached !== undefined)
+          return reply(200, "application/vnd.apple.mpegurl", cached)
+      }
+      const want = parseWant(abrQuality)
+      if (want !== null) stream.empalme.switchQuality?.(want)
+      // Si el cambio se aplazó (p. ej. durante un relleno VOD), nunca servimos los segmentos de otra calidad en esta URL.
+      const afterSwitch = stream.empalme.status()
+      const afterQ = afterSwitch.playing ?? afterSwitch.quality
+      if (afterQ !== null && afterQ !== abrQuality) {
+        const cached = stream.empalme.cachedPlaylistFor?.(abrQuality)
+        return cached !== null && cached !== undefined
+          ? reply(200, "application/vnd.apple.mpegurl", cached)
+          : reply(503, TEXT)
+      }
+    }
+    const beforeWait = abrQuality !== null ? stream.empalme.playlist() : null
+    if (waitFirst && stream.empalme.status().published === 0) {
+      await waitReady(stream, () => stream.empalme.status().published > 0, signal)
+    }
+    const visit = query.get("visita")
+    if (hasMsn) await stream.empalme.waitFor(msn, BLOCK_MS, signal)
+    else if (
+      visit !== null &&
+      stream.served?.visit === visit &&
+      stream.served.quality === abrQuality
+    ) {
       await stream.empalme.waitFor(stream.served.n + 1, BLOCK_MS, signal)
     }
     stream.lastUse = Date.now()
+    // Si mientras esta petición bloqueante esperaba hubo un cambio ABR a otra variante, no devolvemos los segmentos de
+    // la variante nueva en la URL de la anterior.
+    if (abrQuality !== null) {
+      const nowStatus = stream.empalme.status()
+      const nowQ = nowStatus.playing ?? nowStatus.quality
+      if (nowQ !== null && nowQ !== abrQuality) {
+        const snapshot = stream.empalme.cachedPlaylistFor?.(abrQuality) ?? beforeWait
+        return snapshot !== null
+          ? reply(200, "application/vnd.apple.mpegurl", snapshot)
+          : reply(503, TEXT)
+      }
+    }
     const text = stream.empalme.playlist()
     const n = stream.empalme.lastPublished()
     if (text === null || n === null) return reply(stream.empalme.status().offline ? 404 : 503, TEXT)
-    if (visit !== null && VISIT.test(visit)) stream.served = { n, visit }
+    if (visit !== null && VISIT.test(visit)) stream.served = { n, quality: abrQuality, visit }
     return reply(200, "application/vnd.apple.mpegurl", text)
   }
 
   const route = (url: URL, request: DirectoRequest): Promise<Response> => {
     const query = url.searchParams
     if (url.pathname === "/stream/vod") return serveVod(query, request)
+    if (url.pathname === "/stream/precargar-tokens") {
+      const logins = (query.get("canales") ?? "").split(",").filter((login) => LOGIN.test(login))
+      if (logins.length > 0) void prefetchTokens(logins, red)
+      return Promise.resolve(reply(204, TEXT))
+    }
+    if (url.pathname === "/stream/conexiones") {
+      conexiones.abrir({ gql: true })
+      return Promise.resolve(reply(204, TEXT))
+    }
     const [, , login = "", resource = ""] = url.pathname.split("/")
-    if (!LOGIN.test(login) || !["info", "live.m3u8", "precalentar"].includes(resource)) {
+    if (
+      !LOGIN.test(login) ||
+      !["info", "live.m3u8", "master.m3u8", "precalentar"].includes(resource)
+    ) {
       return Promise.resolve(reply(404, TEXT))
     }
     const q = query.get("q")
+    const q0 = query.get("q0")
     const quality = q !== null && QUALITY.test(q) ? q : null
+    const initialQuality = q0 !== null && QUALITY.test(q0) ? q0 : quality
     const mode = modeOf(query.get("modo"))
+    const abr = query.get("abr") === "1"
     if (resource === "precalentar") {
-      prewarm(login, quality, mode)
+      prewarm(login, quality, mode, initialQuality, query)
       return Promise.resolve(reply(204, TEXT))
     }
     const visit = query.get("visita")
-    const stream = ensure(login, quality, mode, visit !== null && VISIT.test(visit) ? visit : null)
+    const validVisit = visit !== null && VISIT.test(visit) ? visit : null
+    if (validVisit !== null && retired.includes(validVisit))
+      return Promise.resolve(reply(410, TEXT))
+    if (resource === "master.m3u8") {
+      const stream = ensure(login, null, mode, validVisit, initialQuality)
+      return serveMaster(stream, query, request.signal)
+    }
+    if (resource === "live.m3u8" && abr && quality !== null) {
+      // Una lista hija ABR con visita nunca debe reabrir un canal anterior ni tumbar otro canal recién abierto (410 Gone,
+      // no 404 para no confundirlo con canal apagado). Tampoco debe deshacer un cambio de modo o un reintento
+      // del mismo canal. Si caducó por inactividad o no tiene visita, sí puede volver a reclamarlo.
+      if (validVisit !== null) {
+        const existing =
+          active !== undefined &&
+          active.login === login &&
+          active.mode === mode &&
+          active.visit === validVisit
+            ? active
+            : outgoing !== undefined &&
+                outgoing.login === login &&
+                outgoing.mode === mode &&
+                outgoing.visit === validVisit
+              ? outgoing
+              : undefined
+        if (existing !== undefined) {
+          existing.lastUse = Date.now()
+          return servePlaylist(existing, query, request.signal, quality)
+        }
+        if (
+          active !== undefined &&
+          (active.login !== login || active.mode !== mode || active.visit !== null)
+        ) {
+          return Promise.resolve(reply(410, TEXT))
+        }
+      }
+      const stream = ensure(login, null, mode, validVisit, quality)
+      return servePlaylist(stream, query, request.signal, quality)
+    }
+    const stream = ensure(login, quality, mode, validVisit)
     return resource === "info"
       ? serveInfo(stream, request.signal)
       : servePlaylist(stream, query, request.signal)
@@ -383,6 +610,7 @@ export const createDirecto = ({
 
   return {
     abrirConexiones: () => conexiones.abrir({ gql: true }),
+    cerrarVisita,
     handle,
     stop: () => {
       clearInterval(idle)

@@ -61,7 +61,8 @@ src/goodttv.tsx        monta las pantallas de escritorio; avisa de lo que cambia
 │   ├── PlayerControls.tsx  lo común a los controles del canal, del VOD y de la cuadrícula: a la vista al mover el
 │   │                    ratón, un clic pausa y dos van a pantalla completa, el volumen, los menús y sus botones
 │   ├── fullscreen.ts  la pantalla completa del canal y del VOD, con su propio chat al lado (D33)
-│   ├── ChatPanel.tsx  el chat; un emote dice su nombre al pasar el ratón, y un clic lo pone en la caja
+│   ├── ChatPanel.tsx  el chat; un emote dice su nombre al pasar el ratón, y un clic lo pone en la caja; al subir
+│   │                  a leer deja de bajar, y «Últimos mensajes» vuelve al final
 │   ├── ChatCompose.tsx  la caja para escribir (CHAT-1): Tab y «:» completan emotes, y la lista de emotes
 │   ├── visibilidad.ts si la pestaña está a la vista y si se ha mirado ya (D48): el chat y lo abierto sin verse
 │   ├── GridView.tsx   varios canales en una pestaña (EXT-6, D42, con su opción en Ajustes; cuadricula.ts)
@@ -113,15 +114,108 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   maestra de usher, las miniaturas de la barra y el chat del vídeo (`vods.ts`, en `@goodttv/sin-anuncios`; a la
   interfaz llegan por `window.api.vods`, con los emotes y las insignias que pone `createPageApi`; las pantallas de la
   extensión y de Android piden los datos, las miniaturas y la lista con `vod-data.ts`, en `@goodttv/interfaz`). El chat solo se puede
-  pedir por posición: por cursor exige Client-Integrity (`useReplayChat` pide por delante de lo que se ve). Por dónde
+  pedir por posición porque por cursor exige Client-Integrity. `useReplayChat` pide hasta tener un minuto por
+  delante. Guarda dos minutos por detrás y el contexto que se veía al principio de esa ventana. Si se
+  retrocede más, vuelve a pedirlo. Al consultar qué mensajes enseñar busca el último por su hora y, al
+  añadir una página, ordena solo la parte en que puede solaparse con la anterior. Por dónde
   va cada vídeo se guarda en `localStorage` (`vod-progress.ts`, en `@goodttv/interfaz`): reanuda 5 s antes y lo dice;
   pasado el 97 % (o a 45 s del final) cuenta como visto. Los vídeos del canal salen debajo de su ficha (COL-2) y, sin
   directo, en vez del vídeo, con una fila encima con los suyos a medias; también debajo de un VOD, y todos los que van
-  a medias, en Inicio. También son comunes los tiempos (`vod-format.ts`) y la lista maestra pedida de antemano
-  (`vod-cache.ts`); la extensión, además, la descarga (al ver el canal o pasar el ratón por el vídeo) y se la da a
-  hls.js como `data:`, y lleva el vídeo al punto pedido en cuanto el búfer lo cubre, sin esperar a que hls.js tenga el
-  trozo de 10 s entero (`useVodPlayer`). En Android (D25), el VOD lo reproduce Media3 con esa lista, por la red del teléfono y sin el motor
-  (`Reproductor.kt`), y la página (`pantallas/Vod.tsx`) pinta encima la barra y los controles, como en un canal.
+  a medias, en Inicio.
+  - Al entrar en pantalla, la primera tarjeta visible que se puede abrir prepara sus listas
+    (`useFirstVod` y `vod-cache.ts`). Si para ello necesita pedir acceso a Twitch, en la misma
+    consulta puede pedirlo para hasta cinco tarjetas más de la fila. Se omiten esos accesos
+    adicionales con ahorro de datos o red lenta. Duran cinco minutos. Cualquier tarjeta,
+    incluida la primera, espera como máximo hasta los 250 ms desde que salió el lote.
+    Si tarda más, falla o no trae el acceso, se pide por separado. Al reintentar se pide
+    directamente. Las tarjetas adicionales esperan al gesto de abrirlas para pedir sus listas
+    y su ficha. En la extensión también sirve dejar el ratón encima 85 ms o darles el foco
+    con el teclado. Las miniaturas esperan a entrar en pantalla para dejar ancho de banda al vídeo.
+    Si la primera tarjeta es la grabación del directo, comparte con la barra la comprobación de invitado.
+    Se aprovecha una vez, en la misma red y en los diez segundos siguientes.
+  - La extensión da a hls.js la maestra ya disponible como `data:` y reproduce desde el segundo pedido en
+    cuanto el búfer lo cubre. La carga es progresiva tanto en TS como en fMP4 (`useVodPlayer`). A 480p o menos,
+    entrega bloques de 32 KiB hasta tener datos para avanzar. Mientras hls.js coloca el vídeo, un
+    fotograma anterior al punto de reanudación no se guarda en el historial. Un salto manual
+    cancela esa colocación pendiente. Si se pulsa la barra antes de que haya vídeo,
+    se aplica el último salto al tener los metadatos. Al reintentar
+    cuenta el último salto o la posición del corte, incluso si se llegó por un enlace a otro
+    segundo. El destino de un salto y el último punto visto se guardan por separado hasta
+    que empieza a sonar. Ambas plataformas buscan de nuevo la calidad manual por altura y
+    fotogramas por segundo, aunque también falle el primer reintento.
+    Si falta, usan la automática. Si falla la ficha, se pueden volver a pedir los datos
+    sin interrumpir el vídeo. Para guardar el avance mientras tanto, se aprovechan el título
+    y el canal del historial y la duración del reproductor por si la grabación ha crecido. En
+    una primera visita el avance queda en memoria hasta que llegue la ficha, incluso si hay
+    que volver a pedirla. Si antes se abre el vídeo otra vez en la misma página, se
+    reanuda desde ese punto con los cinco segundos de margen habituales. Se conserva la
+    fecha en que se vio. Si otra pestaña o la sincronización ya ha guardado un avance de
+    esa fecha o posterior, prevalece ese avance. Hasta recibir la ficha de un vídeo
+    nuevo, su avance solo existe en esa página. Otra pestaña que lo abra desde cero
+    y lo deje antes del segundo 15 aún no puede sustituirlo, aunque se elija
+    otro punto en la barra.
+    En Android recibe la ficha el reproductor
+    que sigue con ese vídeo, aunque ya esté en una esquina y se haya cerrado su pantalla.
+    Si se cierra la esquina y se abre otra vez ese vídeo, el primer aviso del reproductor
+    establece desde dónde medir el avance. Así se conserva la marca de visto hasta que
+    la persona vuelva a verlo.
+    Al reanudar, si a la lista de medios le falta más de un fragmento para llegar al punto
+    guardado o al salto pedido durante la carga, la extensión la pide una vez más. En Android
+    se encarga Media3 con sus reintentos normales. Si sigue incompleta, aparece «Reintentar»
+    y se conserva la posición. El segundo explícito de un enlace puede quedar fuera de la
+    grabación y se admite mientras la persona no elija otro. Si la extensión empieza a
+    reproducir desde el principio, espera a que la ficha confirme que el segundo no existe
+    antes de guardar el avance real. Una lista corta por sí sola no descarta el destino.
+    Si se pausa antes de recibir la ficha, se guarda con la hora de la pausa. Cerrar más
+    tarde esa pestaña no debe sustituir lo que se haya visto después en otra. Un salto
+    manual cuenta aunque se salga en el primer segundo de reproducción. Si se sale de
+    la vista antes de que llegue la ficha de un enlace que parece fuera de rango,
+    la página conserva por separado el último avance seguro y el provisional. Este
+    último solo se confirma si la duración de la ficha demuestra que faltaba el
+    segundo solicitado y que la lista recibida cubría el vídeo, con la tolerancia
+    de un fragmento. Mientras tanto se reanuda desde el punto seguro.
+    En ambos clientes, al reproducir desde cero hay que llegar al segundo 15
+    para sustituir el avance anterior. Una visita breve conserva el punto al
+    reintentar, al reabrir desde la lista o si la ficha confirma un avance
+    anterior mientras se reproduce. Volver a mano al principio sí sustituye el
+    avance, incluso si aún espera la ficha. Esa decisión se toma al guardar.
+    Cuando llega la ficha se respeta la fecha del gesto frente a una sincronización
+    posterior. Una lista demasiado corta tampoco sustituye un avance provisional
+    que corresponde a una grabación más larga.
+    Al pausar, una diferencia de menos de un segundo conserva la fecha del último
+    guardado, salvo si el avance cambia lo que aparece en «Seguir viendo». Eso ocurre
+    al llegar a los 15 s o al pasar a visto (97 % del vídeo o 45 s para el final,
+    lo que llegue antes). En Android se comprueba al entrar en pausa, porque
+    Media3 puede repetir el aviso cuando termina de cargar.
+  - En Android (D25), Media3 usa la red del teléfono sin pasar por el motor (`Reproductor.kt`). Si la última
+    medición de directo en ese tipo de red fue menor de 1,1 Mb/s, la precarga y Media3 calculan
+    la primera calidad con 550 kb/s de referencia. Se aplica el mismo margen en directo.
+    La página (`pantallas/Vod.tsx`) pinta encima la barra y los controles, como en un canal.
+    Al mover la barra o saltar 10 s, la app pide el punto exacto. En un VOD
+    de Twitch, Media3 puede confundir el fotograma clave más cercano con el
+    inicio del fragmento de 10 s. Si el salto cae fuera del búfer, al elegir
+    el destino todavía no hay imágenes que descartar. Cuando llegan,
+    `VideoVod.kt` pide a Media3 que avance hasta el fotograma clave anterior
+    al destino. Al llegar más datos puede encontrar otra clave más cercana.
+    Media3 se encarga también de retirar las imágenes que ya había entregado
+    al decodificador. En los dos últimos segundos de una grabación con duración
+    conocida se conserva la búsqueda exacta normal para no descartar la última
+    imagen si la pista de audio dura más. El reloj, el audio y la elección de
+    calidad siguen igual. Kotlin identifica el aviso del salto manual después
+    de `seekTo`. La página guarda ese destino aunque aún falten datos y aunque
+    esté a menos de un segundo de la posición anterior. Si la persona pausa
+    mientras carga, la página adelanta la sincronización. Que llegue la imagen
+    en ese mismo punto no cambia la fecha del salto. En pausa se siguen
+    guardando las correcciones de un segundo o más.
+  - Con poco caudal se da prioridad al vídeo al abrirlo. El chat trae también insignias y emotes que
+    compiten por la red. En la extensión espera al arranque y deja algo de margen para acumular vídeo.
+    En Android, también con datos móviles, empieza a pedir los mensajes cuando ya se está reproduciendo.
+    Un temporizador permite leerlos aunque el vídeo se haya quedado esperando al usuario.
+    Con una conexión limitada, el historial y las miniaturas comparten un `IntersectionObserver`
+    que descarga las imágenes al entrar en pantalla. El chat en directo sigue cargándolas al recibir
+    cada mensaje. Con menos de 1,25 Mb/s estimados, el chat del vídeo pide la versión pequeña de los
+    emotes de Twitch. Para empezar un VOD, la calidad automática de la extensión también respeta el
+    65 % del caudal estimado por el navegador cuando este es inferior al mínimo del directo.
 - **El idioma (D35, D44),** en las tres con `t()` y `idioma-en.ts`. La extensión y Android guardan lo elegido en el
   `localStorage` de la página; la TV, en `idioma.json` de su carpeta de datos (`apps/tv/src/main/idioma.ts`), porque
   el origen de su página cambia de puerto en cada arranque. La página de la TV lo recibe ya leído, con el idioma del
@@ -158,7 +252,7 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   (su token de invitado restringe las calidades), no se ofrece: ← y la pausa se quedan en la lista del empalme
   (D34). Lo que cubre la lista del empalme (~100 s,
   menos el margen del modo), ← y la barra lo recorren en el mismo reproductor (`seekBy` de `useHlsPlayer`; ← y →, al
-  fotograma clave más cercano, a menos de 1 s, como Media3 en Android, para no decodificar hasta 2 s de vídeo): lo
+  fotograma clave más cercano, a menos de 1 s, para no decodificar hasta 2 s de vídeo): lo
   retrocedido se conserva, sin acelerar ni que hls.js vuelva solo al directo, hasta avanzar a él o pulsar «Ir al
   directo» (Fin), que también reanuda y olvida la pausa. Moverse en pausa mueve también el momento en que se pausó.
   Más atrás, o al reanudar tras más de un minuto en pausa, se abre ese VOD en ese momento
@@ -167,16 +261,53 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   con su `<video>`: cada reproductor nuevo empieza con el volumen y el silencio que eligió la persona en esa pestaña
   (`volume.ts`, en `@goodttv/interfaz`), y el del directo, con la calidad elegida (`chosenLiveQuality`, en
   `player/live-quality.ts`; «Auto», la mejor), que se guarda como el volumen. El VOD al que se retrocede empieza en ella
-  (`levelFor`, en `useVodPlayer`). Como en twitch.tv, se guardan en `localStorage` (`page-storage.ts`, que no lanza si
+  (`levelFor`, en `vod-start.ts`). Como en twitch.tv, se guardan en `localStorage` (`page-storage.ts`, que no lanza si
   el navegador no lo deja usar): una pestaña nueva, o GoodTTV
-  al volver a abrirlo, empieza con lo último que se eligió. El camino del directo no cambia: mientras no se retrocede, es el de siempre. En Android (D25), lo que cabe en la lista lo recorre Media3 dentro de su ventana del
+  al volver a abrirlo, empieza con lo último que se eligió. En Android (D25), lo que cabe en la lista lo recorre Media3 dentro de su ventana del
   directo (`saltar` y `alDirecto` en `Reproductor.kt`), al fotograma clave; lo de más atrás, igual que en la extensión.
+  - Para retroceder ya está preparada la lista maestra de la grabación. La extensión pide además una lista de medios
+    si llevas dos segundos en ese canal visible y el navegador no indica ahorro de datos. Solo sirve al primer salto,
+    con la misma maestra y calidad, si quedan tres fragmentos enteros de margen. Las recargas van a Twitch.
+    Android anticipa la variante que Media3 puede reproducir con su decodificador preferido (`ListasVod.kt`).
+    Guarda ambas listas hasta cinco minutos, como la URL de reproducción. Cerca del final de la
+    grabación ambos vuelven a preguntar para incluir lo último que se grabó.
+  - Al retroceder, `useLiveReturn` avisa al motor cada 20 s mientras la página sea visible. Para volver
+    enseguida mantiene al día la lista principal. Las demás vuelven a consultarse al regresar al directo,
+    si la principal falla, si entra en anuncio o si lleva cuatro segundos sin avanzar. Aunque se haya entrado
+    por un enlace al DVR, la preparación dura 30 s sin avisos, frente a los 5 s de pasar el ratón.
 - **Solo audio con la pantalla apagada (Android, D32 y D33):** al dejar de verse la app sin el PiP a la vista
   (`MainActivity.onStop`), el canal pasa a la calidad `audio_only@0` (`Reproductor.soloAudio`), que el empalme admite
   como una más (`pickVariant`, sin relleno con el VOD), y al volver a verse (o al encenderse la pantalla, aún
-  bloqueada), a la de antes. Solo si suena en el directo, sin pausa ni retroceder. Sin corte: un relevo
+  bloqueada), a la de antes. Solo si suena en el directo, sin pausa ni retroceder. Para conservar el sonido, un relevo
   (`Reproductor.relevar`) prepara el reproductor nuevo callado, lo coloca en la hora (PDT) del de antes y cambia cuando
-  este llega; mientras, el motor sigue sirviendo al de antes su empalme (`outgoing`, en `directo.ts`).
+  este llega. Mientras, el motor sigue sirviendo al de antes su empalme (`outgoing`, en `directo.ts`).
+  Si la lista maestra de la sesión principal sigue vigente y tiene la otra pista, se usa para ese relevo.
+  Los dos reproductores miden la red por separado. El nuevo conserva el modo, la hora y la calidad elegida.
+  Para que esté listo a tiempo, hace el primer salto entre 450 y 1800 ms por delante de lo que suena.
+  Con una medida de vídeo de al menos 3 Mb/s, suma vez y media lo que tardó la lista al tiempo que
+  llevaría transferir 4 Mbit a ese ritmo. Como una lista rápida puede ir seguida de vídeo lento,
+  reserva al menos tres veces ese tiempo de transferencia, con un tope de 1,2 s para esa reserva.
+  Para el primer intento de solo audio limita el adelanto a 1 s si la lista tardó como mucho
+  450 ms y el medidor del vídeo estima hasta 150 ms para el primer byte. Si tarda más, el
+  tamaño menor de la pista de audio no basta para compensar la espera de la petición.
+  Es una estimación, sin descargar nada extra. Con menos caudal o sin medida usa 450 ms si la
+  lista tardó menos de 250 ms y 1800 en los demás casos.
+  Cuando la lista de audio tarda en llegar y Media3 ya prepara el fragmento inmediatamente posterior
+  al punto buscado, puede quedarse ahí si falta como mucho medio fragmento más. Mientras tanto se oye
+  el de antes. Si el primer intento llega tarde, prueba a saltar 200 ms por delante dentro
+  de lo ya descargado. Si vuelve a llegar tarde, puede darle al decodificador hasta 1,2 s,
+  dejando 250 ms disponibles después del salto. Si fallan los tres intentos al volver al
+  vídeo, se admite uno más solo si ya hay vídeo descargado para hacerlo. Se espera a que
+  la lista permita ese salto sin recortarlo. Se mantienen el plazo total de 12 s y la
+  comprobación de la hora al entregar.
+  Solo en audio se consultan dos listas separadas un segundo en vez de las cuatro. Si alguna no
+  trae directo o lleva tres segundos sin avanzar, las otras vuelven a consultar en su turno.
+  Cuando Android suelta un reproductor avisa al motor de qué visita terminó. Si el relevo llegó a
+  completarse, se paran los sondeos del anterior. Si se canceló, se paran los del que se estaba
+  preparando. En ambos casos las peticiones tardías de esa visita reciben un 410. Si se pierde el
+  aviso, sigue existiendo el límite de inactividad de D33.
+  Durante el relleno se mantiene la pista de vídeo. Si no se consigue la de audio, se sigue oyendo el
+  reproductor anterior y se vuelve a intentar tras 15 s, mientras la app siga sin verse.
 - **Imagen en imagen (la extensión, D32):** `togglePictureInPicture` de `useHlsPlayer` y `useVodPlayer` sobre su
   `<video>`, con el botón donde el navegador tiene la API (`PictureInPictureButton.tsx`).
 - **«Seguir viendo», en todos tus dispositivos (D57),** en la extensión y en Android, sin servidor propio y desactivada
@@ -268,15 +399,19 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   demultiplexa en el hilo de la página. Por eso no afecta que Firefox no admita workers `blob:` en
   las páginas de extensión. No hace falta: con un directo a 1080p60 el hilo de la página está
   ocupado un 1-1,5 % del tiempo (D16).
-- **Precalentar al pasar el ratón** (`escritorio/prewarm.ts`): con el ratón parado 150 ms sobre un
-  enlace a un canal (salvo los recientes desconectados), o al empezar a pulsarlo, se pide
-  `/stream/<canal>/precalentar`, con la calidad elegida a mano si la hay. El directo abre ese
-  empalme aparte, sin parar el que suena, y al abrir el canal el arranque lleva ese adelanto: con
-  medio segundo, el primer fotograma llega en ~0,5 s en vez de ~1,1 s (D16).
+- **Precalentar al pasar el ratón** (`escritorio/prewarm.ts`). Con el puntero quieto 85 ms sobre un
+  canal en directo o su flecha se pide `/stream/<canal>/precalentar`, con la calidad elegida si la hay.
+  Cada movimiento reinicia la espera. Pulsar el botón principal adelanta también el primer fragmento.
+  En las tarjetas de vídeo, mover el ratón por la lista tampoco solicita cada ficha al pasar. Se piden
+  la ficha y la lista maestra al detenerse 85 ms, pulsar o dar el foco con el teclado.
 - **Con la pestaña oculta sigue igual.** Chrome y Firefox frenan los temporizadores de las
   pestañas ocultas, y el empalme sondea cada 2 s. Con 6 min oculta, sonando o silenciada, el
   vídeo avanzó al ritmo real, sin esperas ni más retraso. En pausa, hls.js salta al directo cuando
-  la posición sale de la lista, y al volver reanuda ([verificacion.md](verificacion/hasta-0.2.0.md#extensión-de-navegador)).
+  la posición sale de la lista. Si hay una grabación pública, al reanudar tras más de un minuto
+  se abre en el instante pausado. Tanto la extensión como Android conservan la grabación conocida
+  al ocultarse mientras suspenden las precargas. Al volver se comprueba de nuevo la emisión.
+  Si la consulta falla se repite a los tres segundos mientras siga visible. Con dos fallos
+  seguidos se retira la barra de esa grabación, que podría ser de una emisión anterior.
 - **Lo del laboratorio va por la dirección de la propia página** (`src/lab.ts`): `?pausa=` simula
   pausas globales (como `GOODTTV_PAUSA_SIMULADA`), y `?registro` expone el registro del empalme y el
   hls.js del reproductor para las pruebas ([desarrollo.md](desarrollo.md#prueba-de-humo)). No hay
@@ -370,20 +505,89 @@ como la extensión. No hay reproductor de respaldo: el oficial de Twitch (embed)
 existía porque su `parent` lo exigía.
 
 **Arranque, latencia y fluidez del reproductor propio (D16):**
-- **Las sesiones, a la vez** (`Empalme.start`): `site`, `embed`, `popout` y `mobile_feed@android`
-  (`tipo@plataforma`, `sessionKind`) se abren en paralelo y cada una consulta su
-  lista en cuanto abre; publica la primera que da directo. `info` contesta en cuanto hay algo
-  publicado (`Empalme.changed`), sin sondear.
-- **Precalentar** (`prewarmStream`, `usePrewarm`, en `player/prewarm.ts`): con el foco 400 ms en un canal en directo de
-  Inicio, en la TV, o con el ratón parado 150 ms encima en la extensión, el directo abre ya ese
-  empalme en un hueco aparte (`/stream/<canal>/precalentar`) que no para el que suena. Al abrir el
-  canal pasa a activo; si nadie lo abre, se para a los 30 s como cualquier otro.
+- **Al abrir el canal**, `Empalme.start` da prioridad a `mobile_feed@android`. Publicado el directo, abre
+  `embed`, `site` y `popout` a partir de los 4,5 s, separadas por 1,2 s, y busca el VOD a los 6 s.
+  Si la primera sesión trae un anuncio, falla o lleva 4 s sin publicar, se adelantan las otras tres juntas.
+  La pausa simulada al arrancar usa las cuatro desde el principio. En automático, `master.m3u8` devuelve
+  las calidades en cuanto se conocen. La lista de medios espera a que se publique el primer fragmento.
+  Con calidad fija se pide directamente esa segunda lista. Ningún camino necesita esperar antes a `info`.
+  Si se arranca con una grabación, el empalme publica los trozos con la hora de su lista. Al
+  reaparecer el directo compara en paralelo los relojes de ambos vídeos. Desplaza el cursor y
+  su referencia por igual para conservar la hora de lo publicado. Si hay que recortar un trozo
+  antes, también se consulta el reloj del vídeo para hacer el corte.
+  Si el empalme ya ha publicado parte de la grabación y falla una lectura, guarda el punto
+  alcanzado y vuelve a intentarlo en el siguiente sondeo, una vez por relleno. Si también falla,
+  señala la discontinuidad y usa la hora común de la lista para omitir los fragmentos de directo
+  ya cubiertos por completo. Sin una hora comparable no descarta ninguno por esta vía.
+- **Elegir calidad.** En automático, hls.js y Media3 eligen según el caudal disponible. Con menos de
+  1 Mb/s y una conexión que el navegador identifica como limitada, la extensión comienza a 160p si
+  el canal lo ofrece. Si se acaba de medir una descarga rápida en la misma red, puede empezar
+  directamente a 1080p. Se exige información de la red, ausente en Firefox y Zen.
+  En los demás casos suele empezar a 360p o 480p. Android guarda por
+  separado el último caudal medido en datos móviles y en WiFi. Por debajo de 1,1 Mb/s elige 160p
+  para el primer fragmento. Sin medida elige 360p. Para empezar otro directo a 1080p en Android
+  tienen que coincidir la red wifi sin límite de datos y una descarga de vídeo de al menos 20 Mb/s
+  en los últimos 90 s. Se conserva en memoria el medidor del reproductor que llegó a usarse.
+  La cifra de disco no basta, porque puede proceder de otra wifi. Tampoco se utiliza ese adelanto
+  al pasar entre vídeo y solo audio. En un directo, Media3 descuenta del tiempo para
+  descargar el siguiente fragmento lo que tardó en llegar el primer byte, con un tope de 400 ms
+  para que la primera conexión no condicione toda la visita. El caudal se calcula desde ese byte.
+  Cuando Twitch entrega un fragmento mientras lo codifica, tardar dos segundos en descargar dos apenas dice nada
+  de la red. `LiveAbrController` descarta esas muestras si aún queda vídeo por reproducir. Para esos
+  fragmentos cortos y junto al directo, primero comprueba si van llegando datos y queda margen.
+  Después devuelve a hls.js la decisión de cancelar una descarga lenta. Así, aunque el navegador
+  retrase los temporizadores de una pestaña oculta, los dos no toman decisiones a la vez. En la cuadrícula
+  el primer pedido ya tiene en cuenta el tamaño de cada celda. Si el navegador notifica una mejora clara de la conexión, el
+  automático puede volver a tantear una calidad mayor. Sin ese aviso, usa la velocidad del primer bloque,
+  de 8 KiB a 160p y de 16 KiB a 360p o 480p. Tras un bloque lento hacen falta dos rápidos seguidos,
+  con búfer de sobra y sin ahorro de datos. No se abandona un fragmento mientras esté en curso
+  su cabecera fMP4, porque en hls.js 1.6 cancelar la cabecera puede cancelar la siguiente descarga.
+  Al salir del relleno, el automático espera a que se haya descargado el primer fragmento en directo.
+  Cambiar en cuanto aparece en la lista puede saltarse el último tramo de la grabación.
+  Durante el relleno se descartan las listas antiguas de las otras calidades. La de la
+  calidad que reprodujo el relleno se descarta al tener en el búfer un fragmento del directo
+  de la nueva calidad. Así, también al volver a la primera, hls.js usa la lista que sonaba
+  para situar los fragmentos. Si usa la anterior
+  de la misma calidad y ya no se solapan, puede contar como 2 s cada trozo de grabación de 10 s
+  y dejar la lista nueva por detrás de la imagen. Media3 ya toma la hora de la lista en Android.
+  Al cambiar, `switchQuality` conserva la numeración y la ruta que ya se dio a cada fragmento de esa calidad.
+  La ventana común empieza como pronto en la última discontinuidad.
+- **Preparar canales.** Inicio y Categorías adelantan en un lote los tokens de hasta seis canales en directo
+  visibles. Al desplazarse por la lista pueden pedir hasta dos lotes más de canales recién llegados
+  a la vista. Esperan a que lleve 300 ms quieta. En la extensión, al empezar a reproducir un canal
+  se preparan también hasta seis de la barra de Siguiendo. Estos lotes adicionales se omiten en
+  redes lentas o con ahorro de datos. No descargan listas de reproducción, vídeo ni audio.
+  Las flechas preparan los vecinos y la cuadrícula agrupa las celdas que se van a abrir.
+  `twitch-source.ts` comparte las peticiones de la misma red y tipo de sesión. El clic aprovecha un lote
+  pendiente hasta que lleva 250 ms en vuelo. Si tarda más, sigue por su cuenta.
+- **Precalentar un canal** (`/stream/<canal>/precalentar`). La extensión lo hace con el ratón, Android al
+  soltar el dedo tras un toque y la TV con 400 ms de foco. También se puede preparar el último canal visto al
+  volver a Inicio si sigue en directo. Se abre la sesión principal sin interrumpir lo que suena. Cuando se abre
+  el canal se activan los respaldos y el VOD. Si las primeras listas solo traen anuncios de entrada,
+  se busca ya la maestra del VOD. Para reproducirlo hay que esperar a que ninguna sesión traiga directo.
+  Si nadie abre el canal, se deja de sondear a los 5-10 s. En la TV, pulsar después de ese
+  plazo con el foco quieto supone abrir de nuevo el canal. Si al abrir un directo en automático
+  se estima que cabe más calidad, solo la primera maestra da preferencia al fragmento
+  preparado antes de subir. En la extensión debe seguir disponible en la caché.
+  En Android el motor sabe que pidió el fragmento, pero Media3 puede tener que pedirlo
+  de nuevo si la descarga falló o caducó (REN-6).
+  Si hace falta bajar, se respeta la calidad menor. En la extensión el mapa fMP4 y el fragmento
+  solo se adelantan si caben juntos entre las tres descargas pendientes de todas las celdas.
 - **La conexión de los fragmentos, por adelantado:** el DNS de los hosts de Twitch tarda ~0,3 s (TTL 0), así que el empalme pide
   un `HEAD` al ver un host nuevo en la lista, por la misma red que el reproductor (D37).
-- **Empezar en el objetivo:** hls.js no empieza más cerca del final que `TARGETDURATION`, y con
-  relleno la lista declara 13 s (los trozos del VOD). `useHlsPlayer` empieza a cargar él mismo en
-  «final − objetivo» (`autoStartLoad: false` y `startLoad` al llegar la lista). Por lo mismo, tras
-  un error fatal de medios vuelve a cargar él mismo (`startLoad` después de `recoverMediaError`):
+  En Android, `RedCompartida` permite que Media3 y el motor reutilicen las conexiones de OkHttp.
+  `DnsTwitch` guarda hasta 64 nombres. Una consulta tras 30 s usa la dirección guardada y la
+  renueva en segundo plano. A los 60 s hay que resolverla de nuevo. Al cambiar de red se vacían
+  las cachés de direcciones y precargas y se cierran las conexiones ociosas fuera del hilo de la interfaz.
+- **Empezar en el objetivo.** Con relleno la lista declara 13 s de `TARGETDURATION` por los trozos del VOD.
+  `EXT-X-START` indica desde dónde reproducir, y la descarga adelantada usa el mismo cálculo. Al abrir el
+  directo con el margen corto, Media3 empieza en el fotograma clave del penúltimo fragmento.
+  `useHlsPlayer` arranca hls.js al recibir la maestra en automático y la lista de medios en calidad fija.
+  Cuando solo hay lista de medios y hls.js aún no sabe la altura, la extensión usa la calidad
+  elegida para pedir los mismos bloques pequeños que en automático. También en el VOD de
+  relleno y en «Sin paradas» se usan esos bloques, pero en ambos se respeta el margen de la
+  lista en vez de arrancar al principio del primer fragmento descargado.
+  Tras un error fatal de medios vuelve a cargar él mismo (`startLoad` después de `recoverMediaError`):
   hls.js ya ha parado la carga y, sin `autoStartLoad`, no la reanuda.
 - **Saltar en vez de acelerar:** lo que sobre de margen se salta de una vez, sin pasar del búfer: al empezar (la
   primera lista puede llegar hasta un fragmento atrasada respecto a Twitch, y no se nota hasta la siguiente; un salto
@@ -414,9 +618,14 @@ existía porque su `parent` lo exigía.
     ([verificacion.md](verificacion/0.2.1-0.2.3.md#fmp4-saltos-con-la-carga-progresiva)), así que fMP4 se cargaba fragmento a
     fragmento y con 3 fragmentos de margen. La 1.7.4 lo arregla
     ([verificacion.md](verificacion/0.4.1.md#hlsjs-174-ren-4)).
-  - **El VOD en fMP4 sigue sin carga progresiva** (`useVodPlayer`, decidido en `LEVEL_UPDATED`, porque al llegar
-    `LEVEL_LOADED` hls.js ya ha pedido el primer trozo): con la 1.7.3 el primero no se veía y hls.js volvía a empezar, a
-    veces en peor calidad, y con la 1.7.4 no se ha medido. El VOD va en el mismo formato que el directo.
+  - **En el VOD** (`useVodPlayer`), tanto con MPEG-TS como con fMP4, se puede empezar a reproducir sin esperar
+    al trozo de diez segundos entero. En los directos a 480p o menos, `live-start.ts` entrega bloques de 8 o 16 KiB.
+    Los 128 KiB de hls.js podían equivaler a casi todo el fragmento. A 720p manual,
+    `fragment-loader.ts` usa 32 KiB si al pedir el fragmento aún faltan los metadatos del vídeo.
+    Si hls.js aún no conoce la altura, se toma la calidad que confirma el empalme
+    en `/info`. Si tampoco ha llegado, se usa la pedida para no esperar a esa consulta.
+    Para los siguientes recupera el tamaño normal. Se mantiene la entrega completa del segmento
+    de inicialización. No cambia el VOD ni la calidad automática. Android usa Media3.
 - **El chat, barato de pintar:** cada lote solo pinta los mensajes nuevos (`Message` memoizado) y la
   lista lleva `contain: strict`, así que los mensajes que entran no recolocan el resto de la pantalla. En la extensión
   y en Android, además (D31):
@@ -437,7 +646,8 @@ de red, el vídeo puede moverse un par de segundos y volver a pararse). Antes de
 congelada sin aviso: la lista la sirve la propia página o el servidor local, así que hls.js no llega a dar un error de red.
 
 **Fallos en Android (D38):** `Reproductor.fallo` vuelve a abrir solo, con esperas crecientes y un límite, y sin red espera
-el aviso de `AvisoDeRed`. La página solo pinta las fases `reconectando` y `sin-red`. Cada intento pide antes
+el aviso de `AvisoDeRed`. Este aviso se escucha desde que se crea el reproductor, también en
+Inicio antes de abrir un vídeo, para descartar las precargas de la red anterior. La página solo pinta las fases `reconectando` y `sin-red`. Cada intento pide antes
 `/motor/reiniciar`, que cambia el empalme por uno nuevo. Lo mismo, sin esperar, si el vídeo se para con la red recién
 cambiada o si las paradas han añadido más de 12 s de retraso (D40).
 

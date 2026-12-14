@@ -29,8 +29,8 @@ android {
         targetSdk = 36
         // La versión de la familia (D18); el código, para que Android instale cada una encima de la anterior:
         // mayor × 10 000 + menor × 100 + parche.
-        versionCode = 700
-        versionName = "0.7.0"
+        versionCode = 701
+        versionName = "0.7.1"
         // Si la WebView se puede inspeccionar por CDP (chrome://inspect): solo en las variantes para depurar y medir.
         buildConfigField("boolean", "CDP", "false")
         // Si escribe la batería en logcat para medir la potencia (Bateria.kt): solo en la variante para medir.
@@ -98,10 +98,13 @@ kotlin {
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.11.1") // HTTP/2 y pool compartido con RedNativa
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1") // los mandos del sistema: notificación, bloqueo, auriculares
     implementation("androidx.webkit:webkit:1.14.0") // mensajes con ArrayBuffer entre la app y el motor (Motor.kt)
     implementation("androidx.browser:browser:1.10.0") // Custom Tabs: twitch.tv/activate al vincular la cuenta
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 if (!fichaFirma.isFile) logger.warn("Sin la ficha de la firma ($fichaFirma): la release saldrá sin firmar.")

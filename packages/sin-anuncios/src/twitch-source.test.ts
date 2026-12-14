@@ -3,6 +3,7 @@ import {
   HttpError,
   NotLiveError,
   openVariant,
+  prefetchTokens,
   sessionKind,
   Vod,
   vodHour,
@@ -11,6 +12,7 @@ import {
 } from "./twitch-source"
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -213,5 +215,250 @@ describe("Vod", () => {
       Date.parse("2026-10-16T10:00:00Z"),
       Date.parse("2026-10-16T10:00:10Z"),
     ])
+  })
+})
+
+const principal = "mobile_feed@android"
+const maestra = () =>
+  new Response(
+    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=852x480,FRAME-RATE=30.000\nhttps://v.example/480p.m3u8\n",
+  )
+
+const respuestaToken = (login: string, segundos = 1200) => ({
+  data: {
+    streamPlaybackAccessToken: {
+      signature: "s",
+      value: JSON.stringify({ channel: login, expires: Math.floor(Date.now() / 1000) + segundos }),
+    },
+  },
+})
+
+const redDeTokens = ({
+  lote = (canales) => Response.json(canales.map((login) => respuestaToken(login))),
+  individual = (login) => Response.json(respuestaToken(login)),
+  usher = maestra,
+}: {
+  lote?: (canales: string[]) => Response | Promise<Response>
+  individual?: (login: string) => Response | Promise<Response>
+  usher?: (url: URL) => Response | Promise<Response>
+} = {}) => {
+  const consultas: string[][] = []
+  let maestras = 0
+  const red: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.hostname !== "gql.twitch.tv") {
+      maestras++
+      return usher(url)
+    }
+    const body = JSON.parse(String(init?.body))
+    if (Array.isArray(body)) {
+      const canales = body.map((item) => item.variables.login)
+      consultas.push(canales)
+      return lote(canales)
+    }
+    consultas.push([body.variables.login])
+    return individual(body.variables.login)
+  }
+  const abrir = (login: string, source = principal) => openVariant(login, source, "dev", null, red)
+  return { abrir, consultas, red, totalMaestras: () => maestras }
+}
+
+describe("caché y precarga por lotes de tokens", () => {
+  it("precarga hasta seis canales distintos en un POST y reutiliza el token al abrir", async () => {
+    const { abrir, consultas, red } = redDeTokens()
+    await prefetchTokens(["uno", "dos", "UNO", "a", "b", "c", "d", "e"], red)
+    expect((await abrir("uno")).url).toBe("https://v.example/480p.m3u8")
+    expect(consultas).toEqual([["uno", "dos", "a", "b", "c", "d"]])
+  })
+
+  it("las cuatro celdas que abren durante la precarga comparten el POST de la cuadrícula", async () => {
+    const { abrir, consultas, red, totalMaestras } = redDeTokens({
+      usher: (url) => {
+        // Verifica el canal de cada respuesta sin guardar la URL.
+        const { channel } = JSON.parse(url.searchParams.get("token") ?? "{}")
+        return url.pathname.endsWith(`/${channel}.m3u8`)
+          ? maestra()
+          : new Response("", { status: 400 })
+      },
+    })
+    const canales = ["uno", "dos", "tres", "cuatro"]
+    await Promise.all([prefetchTokens(canales, red), ...canales.map((login) => abrir(login))])
+    expect(totalMaestras()).toBe(4)
+    expect(consultas).toEqual([canales])
+  })
+
+  it("Inicio solo pide los canales nuevos y un clic durante el lote aprovecha esa consulta", async () => {
+    const { abrir, consultas, red } = redDeTokens()
+    await Promise.all([
+      prefetchTokens(["uno", "dos"], red),
+      prefetchTokens(["DOS", "uno"], red),
+      prefetchTokens(["dos", "tres"], red),
+      abrir("dos"),
+    ])
+    expect(consultas).toEqual([["uno", "dos"], ["tres"]])
+  })
+
+  it("dos aperturas en frío piden el token al instante y la precarga posterior no lo repite", async () => {
+    const { abrir, consultas, red, totalMaestras } = redDeTokens()
+    const primera = abrir("uno")
+    expect(consultas).toEqual([["uno"]])
+    await Promise.all([primera, abrir("uno"), prefetchTokens(["uno"], red)])
+    expect(totalMaestras()).toBe(2)
+    expect(consultas).toEqual([["uno"]])
+  })
+
+  it("separa la red, el tipo de reproductor y la plataforma, también durante el lote", async () => {
+    const { abrir, consultas, red } = redDeTokens()
+    const otra = redDeTokens()
+    await Promise.all([
+      prefetchTokens(["uno"], red),
+      abrir("uno", "site"),
+      abrir("uno", "embed"),
+      abrir("uno", "mobile_feed@web"),
+      otra.abrir("uno"),
+      abrir("UNO"),
+    ])
+    expect(consultas).toHaveLength(4)
+    expect(otra.consultas).toHaveLength(1)
+  })
+
+  it("si el lote tarda, abre por su cuenta y la respuesta tardía solo sirve para los demás", async () => {
+    vi.useFakeTimers()
+    let terminar: (respuesta: Response) => void = () => {}
+    const { abrir, consultas, red } = redDeTokens({
+      lote: () => new Promise((resolve) => (terminar = resolve)),
+    })
+    const precarga = prefetchTokens(["uno", "dos"], red)
+    vi.advanceTimersByTime(200)
+    const apertura = abrir("uno")
+    expect(consultas).toHaveLength(1)
+    // Solo queda lo que falta hasta los 250 ms del lote, aunque el clic sea posterior.
+    await vi.advanceTimersByTimeAsync(50)
+    expect(consultas).toEqual([["uno", "dos"], ["uno"]])
+    const reciente = await apertura
+    terminar(Response.json([respuestaToken("uno", 500), respuestaToken("dos")]))
+    await precarga
+    expect((await abrir("uno")).expires).toBe(reciente.expires)
+    await abrir("dos")
+    expect(consultas).toHaveLength(2)
+  })
+
+  it("si la precarga falla, el clic no espera al temporizador y se puede volver a precargar", async () => {
+    vi.useFakeTimers()
+    const { abrir, consultas, red } = redDeTokens({ lote: () => new Response("", { status: 503 }) })
+    await Promise.all([prefetchTokens(["uno", "dos"], red), abrir("uno")])
+    await prefetchTokens(["dos"], red)
+    expect(consultas).toEqual([["uno", "dos"], ["uno"], ["dos"]])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("un lote parcial solo aprovecha tokens legibles y con más de un minuto de vigencia", async () => {
+    const { abrir, consultas, red } = redDeTokens({
+      lote: () =>
+        Response.json([
+          respuestaToken("a"),
+          respuestaToken("b", 60),
+          { data: { streamPlaybackAccessToken: { signature: "s", value: "ilegible" } } },
+          { errors: [{}] },
+        ]),
+    })
+    const canales = ["a", "b", "c", "d", "e"]
+    await Promise.all([prefetchTokens(canales, red), ...canales.map((login) => abrir(login))])
+    expect(consultas).toEqual([canales, ["b"], ["c"], ["d"], ["e"]])
+  })
+
+  it("no presenta a usher el token que ha caducado en caché", async () => {
+    vi.useFakeTimers()
+    const { abrir, consultas, red } = redDeTokens({
+      lote: () => Response.json([respuestaToken("uno", 62)]),
+    })
+    await prefetchTokens(["uno"], red)
+    await abrir("uno")
+    expect(consultas).toHaveLength(1)
+    vi.advanceTimersByTime(2000)
+    await abrir("uno")
+    expect(consultas).toHaveLength(2)
+  })
+
+  it("el fallo de una petición compartida permite un nuevo intento", async () => {
+    let intentos = 0
+    const { abrir, consultas } = redDeTokens({
+      individual: (login) =>
+        ++intentos === 1 ? new Response("", { status: 503 }) : Response.json(respuestaToken(login)),
+    })
+    const resultados = await Promise.allSettled([abrir("uno"), abrir("uno")])
+    expect(resultados.map((r) => r.status)).toEqual(["rejected", "rejected"])
+    await abrir("uno")
+    expect(consultas).toHaveLength(2)
+  })
+
+  it.each([400, 401, 403])(
+    "dos rechazos %i simultáneos comparten la renovación",
+    async (status) => {
+      let intentos = 0
+      const { abrir, consultas, red } = redDeTokens({
+        usher: () => (++intentos <= 2 ? new Response("", { status }) : maestra()),
+      })
+      await prefetchTokens(["canal"], red)
+      await Promise.all([abrir("canal"), abrir("canal")])
+      expect(consultas).toHaveLength(2)
+      expect(intentos).toBe(4)
+    },
+  )
+
+  it("un rechazo tardío aprovecha la renovación de otra apertura sin invalidarla", async () => {
+    let rechazar: () => void = () => {}
+    let intentos = 0
+    const { abrir, consultas, red } = redDeTokens({
+      usher: () => {
+        intentos++
+        if (intentos === 1)
+          return new Promise((resolve) => {
+            rechazar = () => resolve(new Response("", { status: 403 }))
+          })
+        return intentos === 2 ? new Response("", { status: 403 }) : maestra()
+      },
+    })
+    await prefetchTokens(["uno"], red)
+    const lenta = abrir("uno")
+    await abrir("uno")
+    rechazar()
+    await lenta
+    await abrir("uno")
+    expect(consultas).toHaveLength(2)
+    expect(intentos).toBe(5)
+  })
+
+  it("si usher rechaza también el nuevo, no lo conserva ni vuelve a intentarlo", async () => {
+    const { abrir, consultas, red, totalMaestras } = redDeTokens({
+      usher: () => new Response("", { status: 403 }),
+    })
+    await prefetchTokens(["uno"], red)
+    await expect(abrir("uno")).rejects.toBeInstanceOf(NotLiveError)
+    expect(totalMaestras()).toBe(2)
+    await expect(abrir("uno")).rejects.toBeInstanceOf(NotLiveError)
+    expect(consultas).toHaveLength(3)
+    expect(totalMaestras()).toBe(3)
+  })
+
+  it.each([404, 408, 429, 500])("un %i de usher no provoca una renovación", async (status) => {
+    const { abrir, consultas, red, totalMaestras } = redDeTokens({
+      usher: () => new Response("", { status }),
+    })
+    await prefetchTokens(["uno"], red)
+    await expect(abrir("uno")).rejects.toBeInstanceOf(status === 404 ? NotLiveError : HttpError)
+    expect(consultas).toHaveLength(1)
+    expect(totalMaestras()).toBe(1)
+  })
+
+  it("los errores de lectura de gql y de transporte de usher no revelan respuestas ni direcciones", async () => {
+    const gql = redDeTokens({ individual: () => new Response("contenido privado") })
+    await expect(gql.abrir("uno")).rejects.toThrow(/^respuesta de gql ilegible$/)
+    const red = redDeTokens({
+      usher: (url) => {
+        throw new Error(String(url))
+      },
+    })
+    await expect(red.abrir("uno")).rejects.toThrow(/^fallo de red en usher$/)
   })
 })

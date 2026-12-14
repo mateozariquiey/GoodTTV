@@ -128,6 +128,11 @@ export const Chat = ({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={soltar}
+          // La ficha se abre con el dedo aún en el chat. Al levantarlo, WebView genera
+          // un clic sobre lo que quedó debajo del dedo, a veces el fondo que la cierra.
+          onTouchEnd={(event) => {
+            if (ficha !== null) event.preventDefault()
+          }}
           // Al cambiar de alto (el teclado, la ficha que se aparta), Chrome desplaza la lista sin que la persona lo haga: si
           // iba abajo, sigue abajo (useChatAtBottom la baja).
           onScroll={(event) => {
@@ -143,7 +148,7 @@ export const Chat = ({
           ref={list}
         >
           {chat.messages.map((message) => (
-            <Message key={message.id} message={message} />
+            <Message key={message.id} message={message} replay={replay} />
           ))}
         </ol>
       </div>

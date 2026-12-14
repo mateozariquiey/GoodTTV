@@ -18,19 +18,30 @@ type Puente = {
 const puente = (globalThis as { GoodTTVMotor?: Puente }).GoodTTVMotor
 if (puente === undefined) throw new TypeError("Falta el puente con la app (GoodTTVMotor)")
 
-// Lo que pide la app: una petición a /stream/ o cancelar una que no ha terminado.
+// La app puede cancelar una petición o retirar la visita entera al terminar un relevo.
 type Pedido =
   | { readonly id: number; readonly ruta: string; readonly rango: string | null }
   | { readonly id: number; readonly cancelar: true }
+  | { readonly cerrarVisita: string }
 
 const enviar = (message: object): void => puente.postMessage(JSON.stringify(message))
 
 const params = new URLSearchParams(location.search)
 const registro = params.has("registro")
+const nativeFetch = globalThis.fetch.bind(globalThis)
+const precargarEnApp = (url: string, map: string | null): undefined => {
+  for (const target of map === null ? [url] : [map, url]) {
+    void nativeFetch(`${location.origin}/red/precargar`, {
+      headers: { "x-goodttv-url": target },
+    }).catch(() => undefined)
+  }
+}
 const nuevoDirecto = () =>
   createDirecto({
-    fetch: createRedNativa(globalThis.fetch.bind(globalThis), location.origin),
+    fetch: createRedNativa(nativeFetch, location.origin),
     log: registro ? (event) => enviar({ registro: safeEmpalmeEvent(event) }) : () => undefined,
+    onPrefetchSegment: precargarEnApp,
+    startAtKeyframe: true,
     simulatedPause: parseSimulatedPause(params.get("pausa") ?? ""),
   })
 let directo = nuevoDirecto()
@@ -41,6 +52,7 @@ directo.abrirConexiones() // lo normal es abrir un canal poco después de abrir 
 const REINICIAR = "/motor/reiniciar"
 const reiniciar = (): Response => {
   directo.stop()
+  horas.clear()
   directo = nuevoDirecto()
   ultimoCanal = null
   return new Response(null, { status: 204 })
@@ -101,7 +113,14 @@ const conHora = (url: URL, texto: string): string => {
   if (cabeza === undefined) return texto
   const clave = `${url.pathname}?${url.searchParams.get("visita")}`
   const vistos = horas.get(clave) ?? new Map<number, { inicio: number; duracion: number }>()
+  // Si fallan dos relevos seguidos, conservar la hora de la visita que sigue sonando.
+  // Un set sobre una clave existente no la mueve al final del Map.
+  horas.delete(clave)
   horas.set(clave, vistos)
+  if (horas.size > 2) {
+    const primera = horas.keys().next().value
+    if (primera !== undefined) horas.delete(primera)
+  }
   // La cabeza: la que ya tenía; si no, el final del fragmento anterior (listas seguidas que no se solapan); y si tampoco
   // (primera lista, o un hueco sin recargas), desde la primera hora de Twitch hacia atrás o, sin ninguna, ahora menos lo
   // que dura la lista. Tras un hueco la hora puede saltar: no hay con qué contar los fragmentos que no se vieron.
@@ -147,7 +166,15 @@ const enCurso = new Map<number, AbortController>()
 let ultimoCanal: string | null = null
 const anotarCanal = (url: URL): void => {
   const [, raiz, canal] = url.pathname.split("/")
-  if (raiz !== "stream" || canal === undefined || canal === "vod" || canal === ultimoCanal) return
+  if (
+    raiz !== "stream" ||
+    canal === undefined ||
+    canal === "vod" ||
+    canal === "conexiones" ||
+    canal === "precargar-tokens" ||
+    canal === ultimoCanal
+  )
+    return
   if (registro) enviar({ registro: { a: canal, de: ultimoCanal, ev: "cambio-canal" } })
   ultimoCanal = canal
 }
@@ -163,7 +190,7 @@ const atender = async (id: number, ruta: string, rango: string | null): Promise<
     let response =
       url.pathname === REINICIAR ? reiniciar() : await directo.handle(url, { range: rango, signal })
     const cabecera = performance.now() - inicio
-    if (response.ok && url.pathname.endsWith("/live.m3u8")) {
+    if (!signal.aborted && response.ok && url.pathname.endsWith("/live.m3u8")) {
       const headers = new Headers(response.headers)
       headers.delete("content-length")
       response = new Response(conHora(url, await response.text()), {
@@ -206,7 +233,8 @@ const atender = async (id: number, ruta: string, rango: string | null): Promise<
 
 puente.addEventListener("message", ({ data }) => {
   const pedido = JSON.parse(data) as Pedido
-  if ("cancelar" in pedido) enCurso.get(pedido.id)?.abort()
+  if ("cerrarVisita" in pedido) directo.cerrarVisita(pedido.cerrarVisita)
+  else if ("cancelar" in pedido) enCurso.get(pedido.id)?.abort()
   else void atender(pedido.id, pedido.ruta, pedido.rango)
 })
 

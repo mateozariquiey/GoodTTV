@@ -277,6 +277,10 @@ export interface AppApi {
     readonly get: (id: string) => Promise<VideoDetail | null>
     readonly list: (login: string) => Promise<VideoList | null>
     readonly playback: (id: string) => Promise<string>
+    readonly playbacks: (
+      id: string,
+      others: readonly string[],
+    ) => Promise<ReadonlyMap<string, string>>
     readonly storyboard: (url: string) => Promise<Storyboard | null>
   }
 }

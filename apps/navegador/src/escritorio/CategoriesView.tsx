@@ -8,6 +8,7 @@ import {
   usePreviewVersion,
   useRefreshWhileVisible,
   useResource,
+  useVisibleStreamTokens,
 } from "@goodttv/interfaz"
 import { ArrowLeftIcon } from "@phosphor-icons/react"
 import { useCallback } from "react"
@@ -117,10 +118,9 @@ export const CategoryView = ({
   const { refresh, resource, retry } = useResource(load)
   useRefreshWhileVisible(refresh, REFRESH_MS)
   // Las miniaturas, al día con los refrescos, como mucho cada 5 min (como en Inicio).
-  const { version } = usePreviewVersion(
-    true,
-    resource.kind === "ready" ? resource.updatedAt : undefined,
-  )
+  const loadedAt = resource.kind === "ready" ? resource.updatedAt : undefined
+  const { version } = usePreviewVersion(true, loadedAt)
+  const page = useVisibleStreamTokens(true, loadedAt)
   const back = (
     <a className="category-back" href={routeHash({ view: "categories" })}>
       <ArrowLeftIcon aria-hidden="true" />
@@ -150,7 +150,7 @@ export const CategoryView = ({
     )
   const { category, streams } = resource.value
   return (
-    <div className="page">
+    <div className="page" ref={page}>
       {back}
       <header className="category-head">
         <BoxArt category={category} large />

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { createDirecto, type Directo, type DirectoEmpalme, parseSimulatedPause } from "./directo"
+import { createDirecto, type DirectoEmpalme, parseSimulatedPause } from "./directo"
 import type { EmpalmeOptions, EmpalmeStatus } from "./empalme"
+import type { OpenedVariant } from "./twitch-source"
 
 // Empalme falso: lo que publica lo deciden las pruebas.
 class FakeEmpalme implements DirectoEmpalme {
@@ -16,6 +17,8 @@ class FakeEmpalme implements DirectoEmpalme {
   text: string | null = null
   stopped = false
   visits = 0
+  prepareSegment = vi.fn()
+  standby = vi.fn()
   readonly waits: number[] = []
   readonly vodUrls = new Set<string>()
   constructor(readonly options: EmpalmeOptions) {}
@@ -35,7 +38,54 @@ class FakeEmpalme implements DirectoEmpalme {
   playlist(): string | null {
     return this.text
   }
-  async start(): Promise<void> {}
+  variantsReady = false
+  switchedTo: string[] = []
+  cached = new Map<string, string>()
+  hasVariants(): boolean {
+    return this.variantsReady
+  }
+  masterPlaylist(
+    buildUrl: (v: {
+      bandwidth: number
+      fps: number
+      name: string
+      resolution: string
+      url: string
+    }) => string,
+    preferId?: string | null,
+  ): string | null {
+    if (!this.variantsReady) return null
+    const all = [
+      { bandwidth: 1_400_000, fps: 30, name: "480p30", resolution: "852x480", url: "u480" },
+      { bandwidth: 6_800_000, fps: 60, name: "1080p60", resolution: "1920x1080", url: "u1080" },
+    ]
+    const ordered =
+      preferId == null
+        ? all
+        : [
+            ...all.filter((v) => `${v.resolution}@${v.fps}` === preferId),
+            ...all.filter((v) => `${v.resolution}@${v.fps}` !== preferId),
+          ]
+    return [
+      "#EXTM3U",
+      ...ordered.flatMap((v) => [`#EXT-X-STREAM-INF:BANDWIDTH=${v.bandwidth}`, buildUrl(v)]),
+    ].join("\n")
+  }
+  switchQuality(next: { fps: number; resolution: string }): boolean {
+    const id = `${next.resolution}@${next.fps}`
+    if (this.status_.quality === id) return false
+    if (this.status_.quality !== null && this.text !== null) {
+      this.cached.set(this.status_.quality, this.text)
+    }
+    this.switchedTo.push(id)
+    this.status_ = { ...this.status_, playing: id, quality: id }
+    return true
+  }
+  cachedPlaylistFor(id: string): string | null {
+    return this.cached.get(id) ?? null
+  }
+  forHandoff = vi.fn<() => OpenedVariant | undefined>()
+  start = vi.fn(async (_warm?: boolean, _handoff?: OpenedVariant): Promise<void> => {})
   status(): EmpalmeStatus {
     return this.status_
   }
@@ -66,11 +116,15 @@ class FakeEmpalme implements DirectoEmpalme {
 
 const url = (path: string): URL => new URL(path, "chrome-extension://abc/reproductor.html")
 
+type Directo = ReturnType<typeof createDirecto>
 let directo: Directo | undefined
-const open = (): { directo: Directo; empalmes: FakeEmpalme[]; events: string[] } => {
+const open = (
+  onPrefetchSegment?: EmpalmeOptions["onPrefetchSegment"],
+): { directo: Directo; empalmes: FakeEmpalme[]; events: string[] } => {
   const empalmes: FakeEmpalme[] = []
   const events: string[] = []
   directo = createDirecto({
+    ...(onPrefetchSegment !== undefined ? { onPrefetchSegment } : {}),
     createEmpalme: (options) => {
       const empalme = new FakeEmpalme(options)
       empalmes.push(empalme)
@@ -182,6 +236,31 @@ describe("createDirecto", () => {
     expect(empalmes[0]?.stopped).toBe(true)
   })
 
+  it("al pasar a audio aprovecha la maestra y omite la descarga de un segmento de arranque a otra hora", async () => {
+    const prefetch = vi.fn()
+    const { directo, empalmes } = open(prefetch)
+    const audio = {
+      bandwidth: 160_000,
+      fps: 0,
+      name: "audio_only",
+      resolution: "audio_only",
+      url: "https://v.example/audio.m3u8",
+      broadcastId: "1",
+      expires: 9_999_999_999,
+      variants: [],
+    }
+    await directo.handle(url("/stream/canal/live.m3u8?modo=directo&visita=a1"))
+    empalmes[0]?.forHandoff.mockReturnValue(audio)
+    expect(empalmes[0]?.options.onPrefetchSegment).toBe(prefetch)
+    await directo.handle(url("/stream/canal/live.m3u8?modo=directo&q=audio_only@0&visita=b2"))
+    expect(empalmes[0]?.forHandoff).toHaveBeenCalledWith({ resolution: "audio_only", fps: 0 })
+    expect(empalmes[1]?.start).toHaveBeenCalledWith(false, audio)
+    expect(empalmes[1]?.options.onPrefetchSegment).toBeUndefined()
+    await directo.handle(url("/stream/otro/live.m3u8?modo=directo&visita=c3"))
+    expect(empalmes[1]?.forHandoff).not.toHaveBeenCalled()
+    expect(empalmes[2]?.options.onPrefetchSegment).toBe(prefetch)
+  })
+
   it("otra calidad del mismo canal para otro reproductor: el de antes sigue con el suyo hasta que deja de pedir", async () => {
     vi.useFakeTimers()
     const { directo, empalmes } = open()
@@ -214,6 +293,56 @@ describe("createDirecto", () => {
     expect(empalmes.map((e) => e.stopped)).toEqual([true, true, true, false, false])
     await directo.handle(url("/stream/otro/live.m3u8?visita=e5"))
     expect(empalmes.map((e) => e.stopped)).toEqual([true, true, true, true, true, false])
+  })
+
+  it("al entregar al audio, retira el vídeo sin esperar al temporizador ni reabrirlo por una petición tardía", async () => {
+    const { directo, empalmes } = open()
+    await directo.handle(url("/stream/canal/live.m3u8?visita=a1"))
+    await directo.handle(url("/stream/canal/live.m3u8?visita=b2&q=audio_only@0"))
+    expect(empalmes.map((e) => e.stopped)).toEqual([false, false])
+    directo.cerrarVisita("a1")
+    expect(empalmes.map((e) => e.stopped)).toEqual([true, false])
+    for (const resource of [
+      "master.m3u8?visita=a1",
+      "live.m3u8?visita=a1&q=640x360@30",
+      "live.m3u8?visita=a1&abr=1&q=640x360@30",
+      "info?visita=a1",
+    ]) {
+      expect((await directo.handle(url(`/stream/canal/${resource}`))).status).toBe(410)
+    }
+    await directo.handle(url("/stream/canal/live.m3u8?visita=b2&q=audio_only@0"))
+    expect(empalmes.map((e) => e.stopped)).toEqual([true, false])
+  })
+
+  it("si se cancela, recupera el vídeo que seguía sonando, también para el siguiente intento", async () => {
+    const { directo, empalmes } = open()
+    const video = url("/stream/canal/live.m3u8?visita=a1&q=640x360@30")
+    await directo.handle(video)
+    const audio = (id: string) => url(`/stream/canal/live.m3u8?visita=${id}&q=audio_only@0`)
+    await directo.handle(audio("b2"))
+    directo.cerrarVisita("b2")
+    expect(empalmes.map((e) => e.stopped)).toEqual([false, true])
+    await directo.handle(video)
+    expect(empalmes[0]?.visits).toBe(0)
+    await directo.handle(audio("c3"))
+    directo.cerrarVisita("b2")
+    expect((await directo.handle(audio("b2"))).status).toBe(410)
+    expect(empalmes.map((e) => e.stopped)).toEqual([false, true, false])
+    directo.cerrarVisita("a1")
+    expect(empalmes.map((e) => e.stopped)).toEqual([true, true, false])
+  })
+
+  it("si se cancela antes de abrir o tras cambiar de canal, no interrumpe al que está en pantalla", async () => {
+    const { directo, empalmes } = open()
+    await directo.handle(url("/stream/canal/live.m3u8?visita=a1"))
+    directo.cerrarVisita("b2")
+    const tarde = url("/stream/canal/live.m3u8?visita=b2&q=audio_only@0")
+    expect((await directo.handle(tarde)).status).toBe(410)
+    expect(empalmes.map((e) => e.stopped)).toEqual([false])
+    await directo.handle(url("/stream/otro/live.m3u8?visita=c3"))
+    directo.cerrarVisita("a1")
+    expect((await directo.handle(tarde)).status).toBe(410)
+    expect(empalmes.map((e) => e.stopped)).toEqual([true, false])
   })
 
   it("la lista espera al fragmento pedido y responde según lo publicado", async () => {
@@ -249,6 +378,21 @@ describe("createDirecto", () => {
     expect(empalmes[1]?.visits).toBe(1)
   })
 
+  it("al empezar a pulsar prepara el vídeo sin cortar lo que suena ni dar el clic por hecho", async () => {
+    const { directo, empalmes } = open()
+    await directo.handle(url("/stream/uno/live.m3u8"))
+    await directo.handle(url("/stream/dos/precalentar"))
+    const dos = empalmes[1]
+    expect(dos?.prepareSegment).not.toHaveBeenCalled()
+    await directo.handle(url("/stream/dos/precalentar?pulsado=1"))
+    expect(dos?.prepareSegment).toHaveBeenCalledOnce()
+    expect(dos?.visits).toBe(0)
+    expect(empalmes[0]?.stopped).toBe(false)
+    await directo.handle(url("/stream/dos/live.m3u8?visita=b2"))
+    expect(dos?.visits).toBe(1)
+    expect(empalmes).toHaveLength(2)
+  })
+
   it("solo hay un precalentado, y precalentar el que suena no abre otro", async () => {
     const { directo, empalmes } = open()
     await directo.handle(url("/stream/uno/live.m3u8"))
@@ -267,12 +411,43 @@ describe("createDirecto", () => {
     expect(empalmes.map((e) => e.stopped)).toEqual([true, true, false, false])
   })
 
-  it("un precalentado que nadie abre se para como cualquier otro", async () => {
+  it("retroceder conserva el activo en espera hasta que se vuelve con otra visita", async () => {
     vi.useFakeTimers()
     const { directo, empalmes } = open()
-    await directo.handle(url("/stream/dos/precalentar"))
-    await vi.advanceTimersByTimeAsync(36_000)
+    await directo.handle(url("/stream/uno/live.m3u8?visita=a1"))
+    await directo.handle(url("/stream/uno/precalentar"))
+    expect(empalmes[0]?.standby).not.toHaveBeenCalled()
+    await directo.handle(url("/stream/uno/precalentar?volver=1"))
+    expect(empalmes[0]?.standby).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(20_000)
+    await directo.handle(url("/stream/uno/live.m3u8?visita=b2"))
+    expect(empalmes).toHaveLength(1)
+    expect(empalmes[0]?.visits).toBe(1)
+  })
+
+  it("desde un enlace al DVR conserva la lista entre avisos y la suelta al salir", async () => {
+    vi.useFakeTimers()
+    const { directo, empalmes } = open()
+    const dvr = () => directo.handle(url("/stream/uno/precalentar?volver=1"))
+    await dvr()
+    await vi.advanceTimersByTimeAsync(20_000)
+    await dvr()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(empalmes).toHaveLength(1)
+    expect(empalmes[0]?.stopped).toBe(false)
+    await vi.advanceTimersByTimeAsync(15_000)
     expect(empalmes[0]?.stopped).toBe(true)
+  })
+
+  it("deja de sondear el canal que nadie abrió sin parar el que suena", async () => {
+    vi.useFakeTimers()
+    const { directo, empalmes } = open()
+    await directo.handle(url("/stream/uno/live.m3u8"))
+    await directo.handle(url("/stream/dos/precalentar"))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(empalmes.map((e) => e.stopped)).toEqual([false, false])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(empalmes.map((e) => e.stopped)).toEqual([false, true])
   })
 
   it("sin _HLS_msn, el reproductor que ya tiene lo último espera a algo nuevo; uno nuevo, no", async () => {
@@ -438,5 +613,87 @@ describe("createDirecto", () => {
     expect(empalmes[0]?.stopped).toBe(false) // aún no ha pasado la revisión siguiente
     await vi.advanceTimersByTimeAsync(5000)
     expect(empalmes[0]?.stopped).toBe(true)
+  })
+
+  it("sirve master.m3u8 con q0 primero y cambia de calidad con abr=1 sin recrear el empalme", async () => {
+    vi.useFakeTimers()
+    const { directo, empalmes } = open()
+    const masterReq = directo.handle(
+      url("/stream/canal/master.m3u8?modo=adaptativo&visita=v1&q0=852x480@30"),
+    )
+    const e = empalmes[0]
+    if (e === undefined) throw new Error("sin empalme")
+    e.variantsReady = true
+    e.status_ = { ...e.status_, playing: "852x480@30", published: 1, quality: "852x480@30" }
+    e.text = "#EXTM3U\n# 480p\n"
+    e.notify()
+
+    const masterRes = await masterReq
+    expect(masterRes.status).toBe(200)
+    const masterText = await masterRes.text()
+    const variantUrls = masterText.split("\n").filter((l) => l.includes("/live.m3u8"))
+    expect(variantUrls[0]).toContain("q=852x480%4030")
+    expect(variantUrls[0]).toContain("abr=1")
+
+    // ABR pide 1080p60: cambia en caliente sin recrear el empalme.
+    const upRes = await directo.handle(
+      url("/stream/canal/live.m3u8?modo=adaptativo&visita=v1&q=1920x1080@60&abr=1"),
+    )
+    expect(upRes.status).toBe(200)
+    expect(empalmes).toHaveLength(1)
+    expect(e.switchedTo).toEqual(["1920x1080@60"])
+
+    // Una recarga rezagada (_HLS_msn) de la variante anterior no revierte el cambio ABR y se consume una sola vez.
+    const staleRes = await directo.handle(
+      url("/stream/canal/live.m3u8?modo=adaptativo&visita=v1&q=852x480@30&abr=1&_HLS_msn=5"),
+    )
+    expect(staleRes.status).toBe(200)
+    expect(await staleRes.text()).toContain("# 480p")
+    expect(e.switchedTo).toEqual(["1920x1080@60"])
+
+    // Al reintentar en el mismo canal, la lista hija de la visita anterior tampoco puede
+    // imponer la calidad vieja ni volver a empezar el margen del reproductor nuevo.
+    const retry = await directo.handle(url("/stream/canal/master.m3u8?modo=adaptativo&visita=v3"))
+    expect(retry.status).toBe(200)
+    const late = await directo.handle(
+      url("/stream/canal/live.m3u8?modo=adaptativo&visita=v1&q=852x480@30&abr=1"),
+    )
+    expect(late.status).toBe(410)
+    expect(e.visits).toBe(1)
+    expect(e.switchedTo).toEqual(["1920x1080@60"])
+
+    // Una petición tardía de otro canal (visita vieja) no tumba el canal nuevo.
+    const otherReq = directo.handle(url("/stream/otro/master.m3u8?modo=adaptativo&visita=v2"))
+    const e2 = empalmes[1]
+    if (e2 === undefined) throw new Error("sin segundo empalme")
+    e2.variantsReady = true
+    e2.notify()
+    await otherReq
+    const oldVisitRes = await directo.handle(
+      url("/stream/canal/live.m3u8?modo=adaptativo&visita=v1&q=1920x1080@60&abr=1"),
+    )
+    expect(oldVisitRes.status).toBe(410)
+    expect(e2.stopped).toBe(false)
+
+    // Si el empalme caducó por inactividad (active === undefined), la lista hija ABR reabre en vez de dar 404.
+    await vi.advanceTimersByTimeAsync(36_000)
+    expect(e2.stopped).toBe(true)
+    const reopenReq = directo.handle(
+      url("/stream/otro/live.m3u8?modo=adaptativo&visita=v2&q=852x480@30&abr=1"),
+    )
+    const e3 = empalmes[2]
+    if (e3 === undefined) throw new Error("sin tercer empalme")
+    e3.status_ = { ...e3.status_, playing: "852x480@30", published: 1, quality: "852x480@30" }
+    e3.text = "#EXTM3U\n# 480p\n"
+    e3.notify()
+    expect((await reopenReq).status).toBe(200)
+  })
+
+  it("atiende /stream/conexiones y /stream/precargar-tokens con 204", async () => {
+    const { directo } = open()
+    const connRes = await directo.handle(url("/stream/conexiones"))
+    expect(connRes.status).toBe(204)
+    const tokRes = await directo.handle(url("/stream/precargar-tokens?canales=uno,dos"))
+    expect(tokRes.status).toBe(204)
   })
 })

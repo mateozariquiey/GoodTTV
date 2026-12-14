@@ -1,12 +1,13 @@
 import type { LatencyMode, PreferencesPatch } from "@goodttv/contratos"
 import {
   chosenLiveQuality,
+  constrainedConnection,
   formatAgo,
   formatClock,
   formatViewers,
-  prefetchVod,
-  prewarmStream,
+  prefetchVodMaster,
   t,
+  useLiveReturn,
   useReplayChat,
   useResumedNotice,
   useStoryboard,
@@ -32,6 +33,7 @@ import {
   FullscreenButton,
   TheaterButton,
   useControlsAwake,
+  usePlayerSurface,
   useSurfaceClicks,
   useVolume,
   VolumeControl,
@@ -50,7 +52,6 @@ import { usePageSeen } from "./visibilidad"
 // M, F, T y C.
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const WARM_PING_MS = 20_000 // retrocediendo un directo, su empalme se mantiene caliente para volver rápido
 
 type Props = {
   // DVR-1: retrocediendo el directo de este canal, desde este segundo del VOD de la emisión en curso.
@@ -77,19 +78,8 @@ export const VodView = ({
   theater,
 }: Props) => {
   const { load: loaded, retry: retryDetail } = useVodDetail(id)
-  // La lista maestra, a la vez que los datos del vídeo (también al reintentar). Los dos suelen estar ya pedidos
-  // (vod-cache.ts): al pasar el ratón por su tarjeta o, retrocediendo un directo, al ver el canal. Android no la pide:
-  // la pide su reproductor.
-  const loading = loaded.kind === "loading"
-  useEffect(() => {
-    if (loading && window.api.vods !== undefined) prefetchVod(id)
-  }, [id, loading])
-
-  const video = loaded.kind === "ready" ? loaded.video : null
-  const [start, setStart] = useState<number | null>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: otro vídeo, donde se dejó.
-  useEffect(() => setStart(null), [id])
-  const surface = useRef<HTMLDivElement>(null)
+  const video = loaded.kind === "ready" && loaded.video.id === id ? loaded.video : null
+  const surface = usePlayerSurface(id)
   // A pantalla completa va la vista: solo el vídeo o, en modo teatro, también el chat (desktop.css).
   const view = useRef<HTMLDivElement>(null)
   // Retrocediendo un directo: desde el segundo pedido, y sin guardarlo como vídeo a medias.
@@ -100,23 +90,26 @@ export const VodView = ({
   // Donde se dejó, también si fue en otro dispositivo: espera, con un plazo corto, a la ronda de la sincronización que
   // esté en curso (D57). Retrocediendo un directo no hace falta: empieza donde se pide.
   const settled = useSyncSettled(id)
+  // Mientras esperamos el progreso solo hace falta la lista, nunca un fragmento en una posición provisional.
+  // Al abrirlo desde una tarjeta o retroceder un directo, suele estar pedida ya.
+  const available = loaded.kind !== "missing"
+  const waiting = !settled && live === undefined
+  useEffect(() => {
+    if (available && seen && waiting) prefetchVodMaster(id)
+  }, [available, id, seen, waiting])
+  // hls.js solo necesita el id. La ficha (y con ella el chat) puede llegar después.
   const player = useVodPlayer(
     surface,
-    seen && (settled || live !== undefined) ? video : null,
-    start ?? at ?? null,
+    seen && available && !waiting ? id : null,
+    video,
+    at ?? null,
     live === undefined,
     liveQuality,
   )
   const goLive = useCallback(() => {
     if (live !== undefined) navigate({ login: live, view: "channel" })
   }, [live])
-  useEffect(() => {
-    if (live === undefined) return undefined
-    const ping = (): void => prewarmStream(live, latencyMode)
-    ping()
-    const timer = setInterval(ping, WARM_PING_MS)
-    return () => clearInterval(timer)
-  }, [latencyMode, live])
+  useLiveReturn(live, latencyMode)
   const { state } = player
   // Ver sus VOD también cuenta para ordenar tus seguidos por los que más ves.
   useWatchTime(video?.owner.login, state.playing)
@@ -132,7 +125,18 @@ export const VodView = ({
     chatVisible,
     onWindowChat,
   )
-  const chat = useReplayChat(video?.id, video?.owner.id, state.time, chatShown)
+  const limited = constrainedConnection()
+  const loading = state.phase === "loading"
+  const ahead = state.buffered - state.time
+  const chat = useReplayChat(
+    video?.id,
+    video?.owner.id,
+    state.time,
+    chatShown,
+    limited && (loading || (state.phase === "ready" && state.duration - state.time > 5))
+      ? { ahead, loading }
+      : undefined,
+  )
 
   // Controles a la vista al mover el ratón, y siempre en pausa o con un menú abierto (PlayerControls.tsx).
   const { awake, sleep, wake } = useControlsAwake()
@@ -152,7 +156,8 @@ export const VodView = ({
   // Retrocediendo un directo, avanzar más allá de lo grabado lleva al directo.
   const skipBy = useCallback(
     (seconds: number) => {
-      if (seconds > 0 && live !== undefined && state.time + seconds >= duration - 1) goLive()
+      if (duration > 0 && seconds > 0 && live !== undefined && state.time + seconds >= duration - 1)
+        goLive()
       else skip(seconds)
     },
     [duration, goLive, live, skip, state.time],
@@ -196,25 +201,10 @@ export const VodView = ({
     wake,
   ])
 
-  if (loaded.kind !== "ready" || video === null) {
+  if (loaded.kind === "missing") {
     return (
       <div className="vod-missing">
-        {loaded.kind === "loading" ? (
-          <div aria-label={t("Cargando")} className="spinner" role="status" />
-        ) : (
-          <>
-            <p>
-              {loaded.kind === "missing"
-                ? t("Este vídeo ya no existe o no se puede ver.")
-                : t("No se pudo cargar el vídeo.")}
-            </p>
-            {loaded.kind === "error" ? (
-              <button className="button button--primary" onClick={retryDetail} type="button">
-                {t("Reintentar")}
-              </button>
-            ) : null}
-          </>
-        )}
+        <p>{t("Este vídeo ya no existe o no se puede ver.")}</p>
       </div>
     )
   }
@@ -223,7 +213,7 @@ export const VodView = ({
     state.quality === -1
       ? `Auto${state.playingLevel >= 0 ? ` (${state.qualities.find((each) => each.index === state.playingLevel)?.label ?? ""})` : ""}`
       : (state.qualities.find((each) => each.index === state.quality)?.label ?? "Auto")
-  const twitchUrl = `https://www.twitch.tv/videos/${video.id}`
+  const twitchUrl = `https://www.twitch.tv/videos/${id}`
   return (
     <div className={`watch${chatShown ? " watch--chat" : ""}`} ref={view}>
       <div className="watch__main">
@@ -295,7 +285,7 @@ export const VodView = ({
               onSeek={(to) => {
                 // Retrocediendo un directo, llegar al final de lo grabado (→ en la barra, o arrastrarla hasta él) lleva
                 // al directo, como los 10 s.
-                if (live !== undefined && to >= duration - 1) goLive()
+                if (duration > 0 && live !== undefined && to >= duration - 1) goLive()
                 else seek(to)
                 wake()
               }}
@@ -391,60 +381,76 @@ export const VodView = ({
             </div>
           </div>
         </div>
-        <section className="channel-info">
-          <a
-            aria-label={t("Ir al canal de {displayName}", { displayName: video.owner.displayName })}
-            className="channel-info__avatar"
-            href={routeHash({ login: video.owner.login, view: "channel" })}
-            title={t("Ir al canal")}
-          >
-            <Avatar
-              className="avatar avatar--large"
-              size={56}
-              name={video.owner.displayName}
-              url={video.owner.avatar ?? undefined}
-            />
-          </a>
-          <div className="channel-info__text">
-            <h1>
+        {loaded.kind === "error" ? (
+          <div className="channel-info" role="status">
+            {t("No se pudieron cargar los datos del vídeo.")}
+            <button className="button" onClick={retryDetail} type="button">
+              {t("Reintentar")}
+            </button>
+          </div>
+        ) : null}
+        {video === null ? null : (
+          <>
+            <section className="channel-info">
               <a
-                className="channel-info__link"
+                aria-label={t("Ir al canal de {displayName}", {
+                  displayName: video.owner.displayName,
+                })}
+                className="channel-info__avatar"
                 href={routeHash({ login: video.owner.login, view: "channel" })}
+                title={t("Ir al canal")}
               >
-                {video.owner.displayName}
+                <Avatar
+                  className="avatar avatar--large"
+                  size={56}
+                  name={video.owner.displayName}
+                  url={video.owner.avatar ?? undefined}
+                />
               </a>
-            </h1>
-            <p className="channel-info__title">{video.title || t("Sin título")}</p>
-            <p className="channel-info__meta">
-              {[
-                video.category,
-                formatAgo(video.createdAt),
-                t("{n} visualizaciones", { n: formatViewers(video.views) }),
-              ]
-                .filter((each) => each !== null && each !== "")
-                .join(" · ")}
-            </p>
-          </div>
-          <div className="channel-info__stats">
-            <a
-              aria-label={t("Abrir en twitch.tv")}
-              className="icon-button"
-              href={twitchUrl}
-              rel="noreferrer"
-              target="_blank"
-              title={t("Abrir en twitch.tv")}
-            >
-              <ArrowSquareOutIcon aria-hidden="true" />
-            </a>
-          </div>
-        </section>
-        {/* Los demás vídeos del canal, para no tener que volver a él a buscarlos. */}
-        <ChannelVideos
-          current={video.id}
-          login={video.owner.login}
-          offline={false}
-          title={t("Más vídeos de {displayName}", { displayName: video.owner.displayName })}
-        />
+              <div className="channel-info__text">
+                <h1>
+                  <a
+                    className="channel-info__link"
+                    href={routeHash({ login: video.owner.login, view: "channel" })}
+                  >
+                    {video.owner.displayName}
+                  </a>
+                </h1>
+                <p className="channel-info__title">{video.title || t("Sin título")}</p>
+                <p className="channel-info__meta">
+                  {[
+                    video.category,
+                    formatAgo(video.createdAt),
+                    t("{n} visualizaciones", { n: formatViewers(video.views) }),
+                  ]
+                    .filter((each) => each !== null && each !== "")
+                    .join(" · ")}
+                </p>
+              </div>
+              <div className="channel-info__stats">
+                <a
+                  aria-label={t("Abrir en twitch.tv")}
+                  className="icon-button"
+                  href={twitchUrl}
+                  rel="noreferrer"
+                  target="_blank"
+                  title={t("Abrir en twitch.tv")}
+                >
+                  <ArrowSquareOutIcon aria-hidden="true" />
+                </a>
+              </div>
+            </section>
+            {/* Los demás vídeos del canal, para no tener que volver a él a buscarlos. */}
+            {limited && loading ? null : (
+              <ChannelVideos
+                current={video.id}
+                login={video.owner.login}
+                offline={false}
+                title={t("Más vídeos de {displayName}", { displayName: video.owner.displayName })}
+              />
+            )}
+          </>
+        )}
       </div>
       {chatShown ? <ChatPanel chat={chat} replay scale={scale} writing="no" /> : null}
     </div>

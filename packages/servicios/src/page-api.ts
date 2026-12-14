@@ -118,6 +118,10 @@ export type VodSource = {
   readonly get: (id: string) => Promise<VideoDetail | null>
   readonly list: (login: string) => Promise<VideoList | null>
   readonly playback: (id: string) => Promise<string>
+  readonly playbacks: (
+    id: string,
+    others: readonly string[],
+  ) => Promise<ReadonlyMap<string, string>>
   readonly storyboard: (url: string) => Promise<Storyboard | null>
 }
 
@@ -352,6 +356,10 @@ export const createPageApi = ({
       playback: async (id) => {
         if (!VIDEO_ID.test(id)) throw new Error("vídeo no válido")
         return vods.playback(id)
+      },
+      playbacks: async (id, others) => {
+        if (!VIDEO_ID.test(id)) throw new Error("vídeo no válido")
+        return vods.playbacks(id, others.filter((other) => VIDEO_ID.test(other)).slice(0, 5))
       },
       // Solo las miniaturas que da Twitch (seekPreviewsURL), en su CDN.
       storyboard: async (url) => (STORYBOARD_URL.test(url) ? vods.storyboard(url) : null),

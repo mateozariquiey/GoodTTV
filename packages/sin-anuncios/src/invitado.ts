@@ -5,7 +5,15 @@ import {
   searchChannels,
   topCategories,
 } from "./canales"
-import { commentsFrom, liveArchive, storyboardOf, videoById, videosOf, vodMasterUrl } from "./vods"
+import {
+  commentsFrom,
+  liveArchive,
+  storyboardOf,
+  videoById,
+  videosOf,
+  vodMasterUrl,
+  vodMasterUrls,
+} from "./vods"
 
 // Lo que cada app pide a Twitch como invitada, con la forma que esperan los servicios (ChannelSource y VodSource, en
 // @goodttv/servicios, que no depende de este paquete): la extensión y Android se los dan a createPageApi; la TV, los
@@ -29,5 +37,6 @@ export const guestVods = {
   get: (id: string) => videoById(id),
   list: (login: string) => videosOf(login),
   playback: (id: string) => vodMasterUrl(id),
+  playbacks: (id: string, others: readonly string[]) => vodMasterUrls(id, others),
   storyboard: (url: string) => storyboardOf(url),
 }

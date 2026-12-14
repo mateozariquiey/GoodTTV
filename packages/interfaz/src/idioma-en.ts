@@ -235,7 +235,7 @@ export const EN = {
     "Picture in picture: the video, in a small window on top of everything",
   "Posición en el vídeo": "Position in the video",
   "Este vídeo ya no existe o no se puede ver.": "This video no longer exists or can't be watched.",
-  "No se pudo cargar el vídeo.": "Couldn't load the video.",
+  "No se pudieron cargar los datos del vídeo.": "Couldn't load the video details.",
   "Este vídeo es solo para suscriptores.": "This video is for subscribers only.",
   "No se pudo reproducir el vídeo.": "Couldn't play the video.",
   "Sigues donde lo dejaste ({clock}).": "Resumed where you left off ({clock}).",
