@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react"
 import { type Channel, fromRecent, fromStream } from "./channel"
 import type { HomeData, HomeSketch } from "./data"
+import { usePinnedStreams } from "./use-pins"
 import { type FollowedOrder, sortFollowed } from "./watch-time"
 
 // Las listas de Inicio y el canal abierto, como los usan la extensión (Desktop.tsx) y Android (pantallas/App.tsx): las
@@ -8,6 +9,9 @@ import { type FollowedOrder, sortFollowed } from "./watch-time"
 
 export type HomeChannels = {
   readonly following: readonly Channel[]
+  readonly pinned: readonly Channel[]
+  readonly pinsStatus: "loading" | "ready" | "error"
+  readonly refreshPins: () => Promise<void>
   readonly popular: readonly Channel[]
   readonly recents: readonly Channel[]
 }
@@ -20,24 +24,36 @@ export const useHomeChannels = (
   sketch: HomeSketch | undefined,
   order: FollowedOrder,
 ): HomeChannels => {
-  const following = useMemo(
+  const followed = useMemo(
     () =>
       sortFollowed(
         data?.following.map(fromStream) ?? [],
         order,
         data?.recents.map((recent) => recent.login),
       ),
-    [data, order],
+    [data?.following, data?.recents, order],
   )
-  const popular = useMemo(() => data?.popular.map(fromStream) ?? [], [data])
+  const top = useMemo(() => data?.popular.map(fromStream) ?? [], [data?.popular])
+  const { logins, pinned, pinsStatus, refreshPins } = usePinnedStreams(followed, top)
+  const inPins = useMemo(() => new Set(logins), [logins])
+  const following = useMemo(
+    () => followed.filter((channel) => !inPins.has(channel.login)),
+    [followed, inPins],
+  )
+  const popular = useMemo(() => top.filter((channel) => !inPins.has(channel.login)), [top, inPins])
   const recents = useMemo(
     () =>
-      data?.recents.map((recent) => fromRecent(recent, data.recentLive.get(recent.login))) ??
+      data?.recents.map((recent) =>
+        fromRecent(recent, data.recentLive.get(recent.login), data.checkingRecents),
+      ) ??
       sketch?.recents.map((recent) => fromRecent(recent, undefined)) ??
       [],
-    [data, sketch],
+    [data?.checkingRecents, data?.recentLive, data?.recents, sketch],
   )
-  return useMemo(() => ({ following, popular, recents }), [following, popular, recents])
+  return useMemo(
+    () => ({ following, pinned, pinsStatus, popular, recents, refreshPins }),
+    [following, pinned, pinsStatus, popular, recents, refreshPins],
+  )
 }
 
 // El canal de la dirección: el último abierto desde una lista o la búsqueda (opened), con lo que se sabía de él; si se
@@ -48,10 +64,20 @@ export const channelToShow = (
   opened: Channel | undefined,
   lists: HomeChannels,
 ): Channel => {
-  if (opened?.login === login) return opened
-  const known = [...lists.following, ...lists.popular, ...lists.recents].find(
-    (each) => each.login === login,
-  )
+  const selected = opened?.login === login ? opened : undefined
+  if (selected?.profileImageUrl) return selected
+  const matches = (each: Channel) => each.login === login
+  const known =
+    lists.pinned.find(matches) ??
+    lists.following.find(matches) ??
+    lists.popular.find(matches) ??
+    lists.recents.find(matches)
+  // Puede haberse abierto nada más llegar los seguidos, antes de sus fotos.
+  if (selected) {
+    return known?.profileImageUrl && known.userId === selected.userId
+      ? { ...selected, profileImageUrl: known.profileImageUrl }
+      : selected
+  }
   return known ?? { displayName: login, login }
 }
 
@@ -59,7 +85,7 @@ export const channelToShow = (
 // que emiten. Si no está en ninguna, vacía.
 export const lineupOf = (login: string | undefined, lists: HomeChannels): readonly Channel[] => {
   for (const list of [
-    lists.following,
+    lists.pinned.length === 0 ? lists.following : [...lists.pinned, ...lists.following],
     lists.popular,
     lists.recents.filter((each) => each.live === true),
   ]) {

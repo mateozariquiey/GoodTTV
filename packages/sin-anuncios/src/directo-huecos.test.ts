@@ -84,6 +84,20 @@ describe("createDirectoHuecos", () => {
     expect(created.find(({ channel }) => channel === "b")?.empalme.stop).toHaveBeenCalledOnce()
   })
 
+  it("retirar una celda solo cierra esa visita y no crea huecos para avisos tardíos", async () => {
+    const { created, directo, get } = setup()
+    stop = directo.stop
+    await get("/stream/a/live.m3u8?visita=a1")
+    await get("/stream/b/live.m3u8?hueco=2&visita=b1")
+    directo.cerrarVisita("b1", 2)
+    directo.cerrarVisita("a1", 1)
+    expect(created).toHaveLength(2)
+    expect(created[0]?.empalme.stop).not.toHaveBeenCalled()
+    expect(created[1]?.empalme.stop).toHaveBeenCalledOnce()
+    directo.cerrarVisita("a1")
+    expect(created[0]?.empalme.stop).toHaveBeenCalledOnce()
+  })
+
   it("un hueco que no existe va al principal", async () => {
     const { created, directo, get } = setup()
     stop = directo.stop

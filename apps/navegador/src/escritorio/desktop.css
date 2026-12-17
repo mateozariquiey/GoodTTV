@@ -599,6 +599,148 @@ kbd {
   background: var(--hover);
 }
 
+/* Fijados, sobre los demás directos. En la columna estrecha quedan la chincheta y la cifra. */
+.pins__title {
+  margin: 0;
+  font-size: inherit;
+}
+
+.pins__toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 6px;
+  font-weight: 700;
+}
+
+.pins__toggle:disabled {
+  color: inherit;
+  cursor: default;
+}
+
+.pins__toggle svg {
+  flex: none;
+  width: 1.15em;
+  height: 1.15em;
+}
+
+.pins__compact {
+  display: none;
+}
+
+.pins__status,
+.pins__compact {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+:where(.pins__toggle:enabled) :is(.pins__compact, .pins__status) {
+  color: #ff777d;
+}
+
+.pins__avatars {
+  display: flex;
+}
+
+.pins__avatars .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+  border: 1px solid var(--panel);
+}
+
+.pins__avatars :where(.avatar) + .avatar {
+  margin-left: -6px;
+}
+
+.page .pins__toggle {
+  font-size: 21px;
+  gap: 10px;
+}
+
+.page .pins__toggle:enabled:hover .pins__label {
+  text-decoration: underline;
+}
+
+.page .pins__status {
+  font-size: 16px;
+}
+
+.page .pins__title {
+  margin-bottom: 14px;
+}
+
+.sidebar .pins {
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 6px;
+  container: pins / inline-size;
+}
+
+.sidebar .pins__toggle {
+  width: 100%;
+  font-size: 13px;
+  color: var(--muted);
+  gap: 4px;
+  padding: 0 2px;
+}
+
+.sidebar .pins__status {
+  font-size: 12px;
+}
+
+.sidebar .pins__caret {
+  margin-left: auto;
+}
+
+.sidebar .pins__toggle:enabled:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.sidebar .pins__toggle:has(.pins__avatars) .pins__status {
+  display: none;
+}
+
+.sidebar .pins__toggle:has(.pins__avatars) .pins__compact {
+  display: inline;
+}
+
+@container pins (width < 175px) {
+  .sidebar .pins__toggle:enabled .pins__status {
+    display: none;
+  }
+
+  .sidebar .pins__toggle:enabled .pins__compact {
+    display: inline;
+  }
+
+  .pins__avatars .avatar {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+@container pins (width < 110px) {
+  .sidebar .pins__toggle {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .pins__label,
+  .pins__status,
+  .pins__avatars,
+  .pins__caret {
+    display: none;
+  }
+
+  .pins__compact {
+    display: inline;
+  }
+}
+
 /* Páginas: Inicio y Ajustes. */
 .page {
   padding: 20px 28px 48px;
@@ -634,6 +776,10 @@ kbd {
   margin-top: 0;
   padding-top: 0;
   border-top: 0;
+}
+
+.page .pins:not(:has(.grid)) + .page__section {
+  margin-top: 0;
 }
 
 /* Con vídeos a medias, el título es el selector: el elegido va en blanco. */
@@ -1227,6 +1373,7 @@ kbd {
 
 .channel-info h1 {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 28px;
   line-height: 1.15;
   letter-spacing: -0.015em;
@@ -1244,6 +1391,7 @@ kbd {
 
 .channel-info__stats {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   color: var(--muted);
@@ -2042,7 +2190,9 @@ kbd {
     border-left: 0;
     border-top: 1px solid var(--rule);
   }
+}
 
+@container (width < 700px) {
   .channel-info {
     grid-template-columns: 48px minmax(0, 1fr);
   }

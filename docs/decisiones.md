@@ -25,7 +25,7 @@ afecta hoy. De D19 a D29 hay un resumen y un detalle que no se publica, y el ín
 | [D5](#d5) | Al volver del reproductor, Inicio y Buscar siguen como se dejaron y el foco vuelve a donde estaba. | TV | vigente |
 | [D6](#d6) | El chat es propio, por EventSub, con los emotes de Twitch, 7TV, BTTV y FFZ, y solo de lectura. | todas | cambiada en parte por [D24](#d24) y [D31](#d31) |
 | [D7](#d7) | La cuenta se vincula con el código de dispositivo de Twitch y un Client ID propio. | todas | vigente |
-| [D8](#d8) | Fuera del alcance quedan los VOD, las categorías, los subtítulos y los favoritos, y dentro, los canales recientes. | todas | cambiada en parte por [D24](#d24) y [D49](#d49) |
+| [D8](#d8) | Fuera del alcance quedan los VOD, las categorías, los subtítulos y los favoritos, y dentro, los canales recientes. | todas | cambiada en parte por [D24](#d24), [D49](#d49) y [D58](#d58) |
 | [D9](#d9) | La TV se empaqueta como AppImage, sin Flatpak. | TV | vigente |
 | [D10](#d10) | No se fuerzan flags de VA-API, y el diagnóstico separa el reproductor, la GPU y el audio. | TV | vigente |
 | [D11](#d11) | Un reproductor propio sin anuncios empalma varias sesiones de invitado y rellena las pausas con el VOD, con tres modos de retraso. | todas | cambiada en parte por [D18](#d18) y [D51](#d51) |
@@ -74,6 +74,7 @@ afecta hoy. De D19 a D29 hay un resumen y un detalle que no se publica, y el ín
 | [D55](#d55) | «Populares» sale por un solo camino, también con cuenta, y Esc con un menú del reproductor abierto solo lo cierra. | todas | vigente |
 | [D56](#d56) | En Android se tira hacia abajo para refrescar Inicio y el directorio, y las miniaturas se renuevan a la vista cada 5 min. | extensión y Android | vigente |
 | [D57](#d57) | «Seguir viendo» se sincroniza entre los dispositivos de una persona, cifrado de extremo a extremo por relays públicos de Nostr y emparejando con un código, sin servidor propio. | extensión y Android | vigente |
+| [D58](#d58) | Canales fijados y sincronizados, con el plegado propio de cada dispositivo. | extensión y Android | vigente |
 
 ## 1. Auditoría breve
 
@@ -1127,6 +1128,18 @@ Revisado por tres revisores (Claude, Codex y Antigravity), el diseño antes de i
 diseño salen la dirección por dispositivo, la etiqueta opaca, comprobar las firmas, publicar al pausar y la caducidad.
 Del código, leer siempre al volver a la página, el permiso de Firefox antes de cada ronda, no esperar al relay más
 lento, no guardar la posición de arranque y que lo local que no se sincroniza no se pierda.
+
+<a id="d58"></a>**D58. Canales fijados (17 dic).** Amplía D8 y D57. Los minutos de «Recomendado para ti»
+siguen siendo locales. La chincheta de la ficha elige los canales que siempre van primero cuando emiten,
+también sin cuenta. Los recién fijados van antes. Sin fijados no hay sección. Si los hay pero ninguno emite,
+se pliega y dice «0 en directo» para distinguirlo de un fallo. Al volver a emitir recupera el plegado elegido
+en ese dispositivo. Plegada muestra hasta tres avatares y el contador.
+
+La sincronización opcional añade al documento de D57 el último gesto por nombre de usuario y su fecha.
+Gana el más reciente y en empate, desfijar. Se conserva el gesto de desfijar para que una copia antigua no lo
+deshaga. Se envían las 2048 decisiones por canal más recientes, incluidas las bajas, sin recortar la lista
+local. Se mantiene la versión del documento porque las instalaciones anteriores ignoran el campo nuevo.
+Si un canal cambia de nombre, hay que fijar el nuevo.
 
 ## 4. Revisión temprana
 

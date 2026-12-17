@@ -383,6 +383,10 @@ class Reproductor(
 
     private fun empezarVisita(que: Que, fondo: Boolean, inicio: Long, pausa: Pausa?): Abierto {
         soltarReproductor()
+        // Al volver al directo, el motor entrega el empalme a la nueva visita. Un vídeo
+        // del historial, en cambio, no necesita conservar el directo anterior.
+        if (que is Directo) vuelta = null
+        if (que is Vod && que.reanudar) cerrarVuelta()
         val visita = Abierto(que, fondo, inicio, pausa)
         if (reconectando) visita.fase = "reconectando"
         abierto = visita
@@ -897,18 +901,28 @@ class Reproductor(
         soltar()
     }
 
-    // Suelta el reproductor y para el reinicio del motor si aún no ha vuelto.
+    // Al retroceder se suelta Media3 antes de saber si el VOD podrá abrirse. Conservar
+    // solo el identificador de la visita para poder cerrarla también desde la esquina.
+    private var vuelta: Pair<Motor, String>? = null
+
+    private fun cerrarVuelta() {
+        vuelta?.let { (motor, id) -> motor.cerrarVisita(id) }
+        vuelta = null
+    }
+
+    // Al cerrar de verdad, el motor ya no necesita seguir pidiendo las listas de Twitch.
     fun soltar() {
-        soltarReproductor()
+        parar()
+        cerrarVuelta()
         soltarMandos()
         pararServicio()
-        dejarDeReconectar()
     }
 
     // Deja de verse lo abierto, sin soltar el servicio ni los mandos: lo que se abre después (el VOD al retroceder) los
     // sigue usando, como entre un canal y otro.
     fun parar() {
         dejarDeReconectar()
+        abierto?.let { if (it.que is Directo) vuelta = it.que.motor to it.visita }
         soltarReproductor()
     }
 
@@ -1040,7 +1054,13 @@ class Reproductor(
     fun precalentar(motor: Motor, canal: String, modo: String, volver: Boolean) {
         val (clave, wifi) = conexion(contexto)
         val (_, q0) = inicioCanal(clave, wifi)
-        val retorno = if (volver) "&volver=1" else ""
+        // Oculta más de 30 s, la app deja caducar el directo. Al mostrar de
+        // nuevo el DVR hay que poder cerrar también la preparación recreada.
+        val retorno = if (volver) {
+            val id = vuelta?.takeIf { it.first === motor }?.second ?: UUID.randomUUID().toString().replace("-", "")
+            vuelta = motor to id
+            "&volver=1&visita=$id"
+        } else ""
         pedirAlMotor(motor, "/stream/$canal/precalentar?modo=$modo&q0=$q0$retorno")
     }
 

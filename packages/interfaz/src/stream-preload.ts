@@ -7,6 +7,21 @@ import { prefetchVodAccess } from "./vod-cache"
 type Preload = (logins: readonly string[]) => void
 const prepareVisible: Preload = (logins) => prefetchStreamTokens(logins, true)
 
+// En la búsqueda solo se prepara el directo elegido, cuando la consulta y la selección
+// se han estabilizado. Cambiar de opción, ocultar la página o cerrar cancela la espera.
+export const useSearchPreload = (
+  channel: Channel | undefined,
+  preload: Preload = prepareVisible,
+) => {
+  const visible = usePageVisible()
+  const login = channel?.live ? channel.login : undefined
+  useEffect(() => {
+    if (!login || !visible) return
+    const timer = setTimeout(() => preload([login]), 300)
+    return () => clearTimeout(timer)
+  }, [login, preload, visible])
+}
+
 // Con loading="lazy", Chrome llega a pedir las 30 miniaturas de debajo del directo mientras aún
 // baja el primer fragmento. Un observador compartido por las tarjetas y el chat. La URL va en data-src.
 let visibleImages: IntersectionObserver | undefined

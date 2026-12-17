@@ -10,11 +10,13 @@ import {
   t,
   useChatCompose,
   useChatEmotes,
+  useIdioma,
   useLazyEmoteImages,
   wordAt,
 } from "@goodttv/interfaz"
 import { SmileyIcon } from "@phosphor-icons/react"
 import {
+  memo,
   type Ref,
   useEffect,
   useId,
@@ -43,7 +45,8 @@ type Cycle = {
 
 const CYCLE_MAX = 50
 
-export const Compose = ({
+// Un lote de mensajes no cambia la caja ni la lista de emotes abierta.
+export const Compose = memo(function Compose({
   emotes,
   handle,
   onSent,
@@ -53,7 +56,8 @@ export const Compose = ({
   readonly handle: Ref<ComposeHandle>
   readonly onSent: () => void
   readonly send: (text: string) => Promise<string | null>
-}) => {
+}) {
+  useIdioma()
   const { change, error, submit, text } = useChatCompose(send, onSent)
   const input = useRef<HTMLInputElement>(null)
   const [focused, setFocused] = useState(false)
@@ -135,9 +139,19 @@ export const Compose = ({
     return true
   }
 
+  const closePicker = () => {
+    setPicking(false)
+    input.current?.focus()
+  }
   return (
     <form
       className="chat__compose"
+      onKeyDown={(event) => {
+        // Al elegir un emote el foco pasa al botón. Esc también ahí cierra la lista y conserva el directo.
+        if (!picking || event.key !== "Escape") return
+        event.preventDefault()
+        closePicker()
+      }}
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
@@ -171,16 +185,7 @@ export const Compose = ({
           ))}
         </div>
       )}
-      {picking ? (
-        <EmotePicker
-          groups={groups}
-          onClose={() => {
-            setPicking(false)
-            input.current?.focus()
-          }}
-          onPick={insert}
-        />
-      ) : null}
+      {picking ? <EmotePicker groups={groups} onClose={closePicker} onPick={insert} /> : null}
       <div className="chat__field">
         <input
           aria-activedescendant={suggestions.length > 0 ? `${listId}-${chosen}` : undefined}
@@ -241,7 +246,7 @@ export const Compose = ({
       </div>
     </form>
   )
-}
+})
 
 // La lista entera, encima de la caja: los del canal, los tuyos de Twitch y los globales, con un buscador. Un clic pone
 // el emote y la lista sigue abierta, para poner varios; se cierra con Esc, el botón o un clic fuera.
@@ -266,11 +271,6 @@ const EmotePicker = ({
     addEventListener("pointerdown", onPointer, { capture: true })
     return () => removeEventListener("pointerdown", onPointer, { capture: true })
   }, [])
-  const loading = groups === NO_EMOTES
-  const sections = emoteSections(groups, search)
-  // Las imágenes, al estar un momento a la vista (data-src → src).
-  const list = useRef<HTMLDivElement>(null)
-  useLazyEmoteImages(list, ".emote-picker__emote", !loading, search)
   return (
     <div className="emote-picker">
       <input
@@ -280,44 +280,10 @@ const EmotePicker = ({
         autoFocus
         className="emote-picker__search"
         onChange={(event) => setSearch(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape") return
-          event.preventDefault()
-          onClose()
-        }}
         placeholder={t("Buscar")}
         value={search}
       />
-      <div className="emote-picker__list" ref={list}>
-        {loading ? (
-          <p className="emote-picker__note">{t("Cargando emotes…")}</p>
-        ) : sections.length === 0 ? (
-          <p className="emote-picker__note">
-            {search.trim() === "" ? t("No hay emotes.") : t("Ninguno se llama así.")}
-          </p>
-        ) : (
-          sections.map((section) => (
-            <section key={section.key}>
-              <h3 className="emote-picker__title">{section.title}</h3>
-              <div className="emote-picker__grid">
-                {section.emotes.map((emote) => (
-                  <button
-                    aria-label={emote.name}
-                    className="emote-picker__emote"
-                    key={emote.name}
-                    onClick={() => onPick(emote.name)}
-                    onFocus={() => setHovered(emote)}
-                    onPointerEnter={() => setHovered(emote)}
-                    type="button"
-                  >
-                    <img alt="" data-src={emoteThumb(emote)} />
-                  </button>
-                ))}
-              </div>
-            </section>
-          ))
-        )}
-      </div>
+      <PickerList groups={groups} onHover={setHovered} onPick={onPick} search={search} />
       <p className="emote-picker__hovered">
         {hovered === null ? (
           t("Pasa el ratón por un emote para ver su nombre.")
@@ -330,3 +296,55 @@ const EmotePicker = ({
     </div>
   )
 }
+
+// Al pasar el ratón o mover el foco solo cambia el nombre al pie de la lista.
+const PickerList = memo(function PickerList({
+  groups,
+  onHover,
+  onPick,
+  search,
+}: {
+  readonly groups: ChatEmoteGroups
+  readonly onHover: (emote: ChatEmote) => void
+  readonly onPick: (name: string) => void
+  readonly search: string
+}) {
+  useIdioma()
+  const loading = groups === NO_EMOTES
+  const sections = emoteSections(groups, search)
+  // Las imágenes, al estar un momento a la vista (data-src → src).
+  const list = useRef<HTMLDivElement>(null)
+  useLazyEmoteImages(list, ".emote-picker__emote", !loading, search)
+  return (
+    <div className="emote-picker__list" ref={list}>
+      {loading ? (
+        <p className="emote-picker__note">{t("Cargando emotes…")}</p>
+      ) : sections.length === 0 ? (
+        <p className="emote-picker__note">
+          {search.trim() === "" ? t("No hay emotes.") : t("Ninguno se llama así.")}
+        </p>
+      ) : (
+        sections.map((section) => (
+          <section key={section.key}>
+            <h3 className="emote-picker__title">{section.title}</h3>
+            <div className="emote-picker__grid">
+              {section.emotes.map((emote) => (
+                <button
+                  aria-label={emote.name}
+                  className="emote-picker__emote"
+                  key={emote.name}
+                  onClick={() => onPick(emote.name)}
+                  onFocus={() => onHover(emote)}
+                  onPointerEnter={() => onHover(emote)}
+                  type="button"
+                >
+                  <img alt="" data-src={emoteThumb(emote)} />
+                </button>
+              ))}
+            </div>
+          </section>
+        ))
+      )}
+    </div>
+  )
+})

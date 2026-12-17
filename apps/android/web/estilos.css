@@ -399,6 +399,53 @@ img {
   font-weight: 700;
 }
 
+/* El encabezado de Fijados sigue visible cuando no hay emisiones. */
+.fijados {
+  border-bottom: 1px solid var(--rule);
+}
+
+.fijados h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.fijados__boton {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 52px;
+  padding: 4px 16px;
+  text-align: left;
+}
+
+.fijados__boton:enabled:active {
+  background: var(--surface);
+}
+
+.fijados__boton:disabled {
+  color: var(--muted);
+}
+
+.fijados__estado {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.fijados__avatares {
+  display: flex;
+}
+
+.fijados__avatares .avatar {
+  width: 26px;
+  height: 26px;
+  margin-left: -5px;
+  box-shadow: 0 0 0 2px var(--bg);
+  font-size: 12px;
+}
+
 .orden {
   position: relative;
   margin-right: -8px;
@@ -1417,6 +1464,35 @@ a.categoria:active {
   padding: 12px 16px;
   border-bottom: 1px solid var(--rule);
   user-select: text;
+}
+
+.encima .fijar {
+  margin-left: auto;
+}
+
+.fijar[aria-pressed="true"] {
+  background: var(--white);
+  color: var(--bg);
+}
+
+.ficha .fijar {
+  margin-top: -4px;
+}
+
+/* En pantallas pequeñas, dejar sitio al nombre del canal. */
+@media (max-width: 400px) {
+  .ficha .seguir {
+    width: 44px;
+    min-height: 44px;
+    margin-top: -4px;
+  }
+
+  .ficha .seguir span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
 }
 
 .avatar--ficha {

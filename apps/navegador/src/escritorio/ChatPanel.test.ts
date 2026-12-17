@@ -75,6 +75,31 @@ afterEach(() => {
 })
 
 describe("chat de escritorio abajo del todo", () => {
+  it("sigue los mensajes si retiran del chat el que se está tocando", () => {
+    const list = mount()
+    const message = list.querySelector("img")
+    if (!message) throw new Error("sin emote")
+    message.dispatchEvent(new TouchEvent("touchstart", { bubbles: true }))
+    message.remove()
+    height = 1150
+    message.dispatchEvent(new TouchEvent("touchend", { bubbles: true }))
+    act(() => resized?.())
+    frame()
+    expect(list.scrollTop).toBe(1150)
+  })
+
+  it("una carga de emotes no empuja el chat bajo el dedo y un toque suelto vuelve al final", () => {
+    const list = mount()
+    list.dispatchEvent(new TouchEvent("touchstart"))
+    height = 1052
+    act(() => resized?.())
+    frame()
+    expect(list.scrollTop).toBe(1000)
+    list.dispatchEvent(new TouchEvent("touchend"))
+    frame()
+    expect(list.scrollTop).toBe(1052)
+  })
+
   it("sigue abajo si la lista encoge sin mensajes nuevos (al salir del modo teatro)", () => {
     const list = mount()
     height = 1052

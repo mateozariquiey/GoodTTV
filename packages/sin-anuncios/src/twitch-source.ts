@@ -1,7 +1,7 @@
 // Red con Twitch para el reproductor propio: token de reproducción como invitado, lista maestra, VOD en curso y
 // lectura del tiempo del contenido de un fragmento. API privada del reproductor web (sin Client-Integrity). Cada
 // petición sale por el fetch que se le dé (en Android, la red nativa); si no, por el global.
-import { globalFetch } from "./comun"
+import { globalFetch, NUMERIC_ID, textOf } from "./comun"
 import {
   type Bytes,
   firstVideoPts,
@@ -21,10 +21,14 @@ import {
 
 const CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 const USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
-const TOKEN_QUERY = `query($login: String!, $playerType: String!, $platform: String!) {
+const ARCHIVE = "user(login: $login) { stream { id archiveVideo { id recordedAt } } }"
+const tokenQuery = (
+  archive: boolean,
+) => `query($login: String!, $playerType: String!, $platform: String!) {
   streamPlaybackAccessToken(channelName: $login, params: {platform: $platform, playerBackend: "mediaplayer", playerType: $playerType}) { value signature }
+  ${archive ? ARCHIVE : ""}
 }`
-const VOD_ID_QUERY = `query($login: String!) { user(login: $login) { stream { archiveVideo { id recordedAt } } } }`
+const VOD_ID_QUERY = `query($login: String!) { ${ARCHIVE} }`
 const VOD_TOKEN_QUERY = `query($id: ID!) {
   videoPlaybackAccessToken(id: $id, params: {platform: "web", playerBackend: "mediaplayer", playerType: "site"}) { value signature }
 }`
@@ -53,12 +57,13 @@ export const getText = async (
   url: string,
   init: RequestInit = {},
   red: Fetch = globalFetch,
+  timeoutMs = 8000,
 ): Promise<string> => {
   const response = await red(url, {
     ...init,
     headers: { "User-Agent": USER_AGENT, ...init.headers },
     redirect: "error",
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (!response.ok) throw new HttpError(response.status)
   return response.text()
@@ -185,9 +190,20 @@ export const sessionKind = (
 
 // El token y la lista preparada son de un mismo canal y tipo de sesión, por red.
 // Las peticiones en curso van aparte para que el límite de la caché no las expulse.
-type StreamToken = TokenData & { readonly expires: number }
-type TokenBatch = { readonly done: Promise<void>; readonly waitUntil: number }
-type Preparation = { readonly until: number; source?: OpenedVariant }
+type StreamToken = TokenData & {
+  readonly expires: number
+  readonly archive?: {
+    readonly broadcastId: string
+    readonly id: string
+    readonly recordedAt: string | null
+  }
+}
+type Pending<T> = { readonly done: Promise<T>; readonly waitUntil: number }
+type Preparation = {
+  readonly until: number
+  master?: Pending<string>
+  source?: OpenedVariant
+}
 type CachedToken = {
   readonly expiresAt: number
   readonly token: StreamToken
@@ -195,7 +211,7 @@ type CachedToken = {
 }
 type TokenCache = {
   readonly ready: Map<string, CachedToken>
-  readonly batches: Map<string, TokenBatch>
+  readonly batches: Map<string, Pending<void>>
   readonly requests: Map<string, Promise<StreamToken>>
 }
 const TOKEN_MARGIN_MS = 60_000
@@ -203,8 +219,8 @@ const TOKEN_MAX_TTL_MS = 15 * 60_000
 const MAX_PREFETCH_BATCH = 6
 export const PRIMARY_SOURCE = "mobile_feed@android"
 const PREPARED_MS = 5 * 60_000
-// Una ida y vuelta normal de GQL (~190 ms) desde que salió el lote. Un clic tardío no vuelve a esperar.
-const BATCH_WAIT_MS = 250
+// Una ida y vuelta normal desde que salió el lote de GQL o la maestra. Un clic tardío no vuelve a esperar.
+const PREFETCH_WAIT_MS = 250
 const tokenCaches = new WeakMap<Fetch, TokenCache>()
 
 const cacheFor = (red: Fetch): TokenCache => {
@@ -265,12 +281,12 @@ export const prefetchTokens = async (
   if (pending.size === 0) return
   const { platform, playerType } = sessionKind(source)
   const queries = Array.from(pending.values(), (login) => ({
-    query: TOKEN_QUERY,
+    query: tokenQuery(false),
     variables: { login, platform, playerType },
   }))
   const keys = Array.from(pending.keys())
-  const batch: TokenBatch = {
-    waitUntil: performance.now() + BATCH_WAIT_MS,
+  const batch: Pending<void> = {
+    waitUntil: performance.now() + PREFETCH_WAIT_MS,
     done: gqlRequest(queries, deviceId(), red)
       .catch(() => null) // Es especulativo. Si falla, la apertura pide el token normal.
       .then((results) => {
@@ -288,15 +304,20 @@ export const prefetchTokens = async (
   return batch.done
 }
 
-const waitForBatch = async (batch: TokenBatch): Promise<void> => {
-  const remaining = batch.waitUntil - performance.now()
+const waitForPending = async <T>(pending: Pending<T>): Promise<T | undefined> => {
+  const remaining = pending.waitUntil - performance.now()
   if (remaining <= 0) return
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await Promise.race([
-      batch.done,
-      new Promise<void>((done) => (timer = setTimeout(done, remaining))),
+    return await Promise.race([
+      pending.done,
+      new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), remaining))),
     ])
+  } catch (error) {
+    // Un corte o un 5xx al preparar la tarjeta no debe costarle al clic los 2 s
+    // de espera hasta reabrir la sesión principal. Sí respetamos rechazos y límites.
+    if (error instanceof HttpError && error.status < 500 && error.status !== 408) throw error
+    return undefined
   } finally {
     clearTimeout(timer)
   }
@@ -304,19 +325,31 @@ const waitForBatch = async (batch: TokenBatch): Promise<void> => {
 
 const fetchStreamToken = async (
   channel: string,
-  platform: string,
-  playerType: string,
+  source: string,
   device: string,
   red: Fetch,
+  withVod: boolean,
 ): Promise<StreamToken> => {
-  const result = await gql(TOKEN_QUERY, { login: channel, platform, playerType }, device, red)
+  // En una apertura sin preparación el VOD puede dar la primera imagen. Saber su id
+  // con el token ahorra una consulta en serie. Los lotes y los respaldos no lo piden.
+  const archive = withVod && source === PRIMARY_SOURCE
+  const variables = { login: channel, ...sessionKind(source) }
+  let result = await gql(tokenQuery(archive), variables, device, red)
+  // Si Twitch rechaza el campo opcional, el directo aún puede funcionar por sí solo.
+  if (archive && pick(result, "errors") && !pick(result, "data", "streamPlaybackAccessToken"))
+    result = await gql(tokenQuery(false), variables, device, red)
   const data = pick(result, "data", "streamPlaybackAccessToken")
   // Un canal que no existe da null sin más (comprobado el 5 nov). Con errors, es Twitch quien ha fallado y no dice nada del canal.
   if (data === null && pick(result, "errors") !== undefined) throw new Error("gql con errores")
   if (data === null) throw new NotLiveError("el canal no existe")
   const token = streamTokenOf(data)
   if (token === null) throw new Error("sin token de reproducción")
-  return token
+  const stream = pick(result, "data", "user", "stream")
+  const broadcastId = textOf(pick(stream, "id"))
+  const id = textOf(pick(stream, "archiveVideo", "id"))
+  if (!broadcastId || !id || !NUMERIC_ID.test(id)) return token
+  const recordedAt = textOf(pick(stream, "archiveVideo", "recordedAt"))
+  return { ...token, archive: { broadcastId, id, recordedAt } }
 }
 
 const fetchMasterWithToken = async (
@@ -344,6 +377,28 @@ const fetchMasterWithToken = async (
   )
 }
 
+// Algunas emisiones ya llegan con decenas de segundos de retraso. Comparamos
+// cuánto ha aumentado desde la primera lista de ESTA maestra (todas sus calidades
+// comparten variants). Si no hay hora fiable, siguen las comprobaciones normales.
+const initialDelay = new WeakMap<readonly Variant[], number>()
+export const playlistDelayIncrease = (source: OpenedVariant, text: string): number => {
+  const tag = "#EXT-X-PROGRAM-DATE-TIME:"
+  const at = text.lastIndexOf(tag)
+  if (at < 0) return 0
+  const time = Date.parse(
+    text
+      .slice(at + tag.length)
+      .split("\n", 1)[0]
+      ?.trim() ?? "",
+  )
+  if (!Number.isFinite(time)) return 0
+  const delay = Date.now() - time
+  const first = initialDelay.get(source.variants)
+  if (first !== undefined) return delay - first
+  initialDelay.set(source.variants, delay)
+  return 0
+}
+
 // Twitch empieza a contar el anuncio de entrada al pedir la primera lista de medios.
 // Basta una consulta en cualquier calidad. No guardamos los trozos de esa lista:
 // el empalme pedirá el directo actualizado en la calidad que elija el reproductor.
@@ -358,16 +413,17 @@ export const prepareStreams = async (channels: readonly string[], red: Fetch): P
       const preparation: Preparation = { until: Date.now() + PREPARED_MS }
       entry.prepared = preparation
       try {
-        const master = await fetchMasterWithToken(
-          login,
-          sessionKind(PRIMARY_SOURCE).platform,
-          entry.token,
-          red,
-        )
+        preparation.master = {
+          done: fetchMasterWithToken(login, sessionKind(PRIMARY_SOURCE).platform, entry.token, red),
+          waitUntil: performance.now() + PREFETCH_WAIT_MS,
+        }
+        const master = await preparation.master.done
+        delete preparation.master
+        if (entry.prepared !== preparation) return // la reclamó el clic
         const source = fromMaster(master, entry.token.expires, null)
-        if (entry.prepared !== preparation) return
-        await getText(source.url, {}, red)
+        // El clic ya puede pedir la calidad que necesita sin esperar a esta lista ni repetir la maestra.
         preparation.source = source
+        playlistDelayIncrease(source, await getText(source.url, {}, red))
       } catch {
         // Si falla, el clic sigue el camino normal, incluida la renovación del token.
         if (entry.prepared === preparation) delete entry.prepared
@@ -399,18 +455,19 @@ export const openVariant = async (
   device: string,
   want: Want | null,
   red: Fetch = globalFetch,
+  withVod = false,
 ): Promise<OpenedVariant> => {
-  const { platform, playerType } = sessionKind(source)
+  const { platform } = sessionKind(source)
   const cache = cacheFor(red)
   const key = tokenKey(channel, source)
   const batch = cache.batches.get(key)
-  if (batch !== undefined) await waitForBatch(batch)
+  if (batch !== undefined) await waitForPending(batch)
 
   const request = (): Promise<StreamToken> => {
     const current = cache.requests.get(key)
     if (current !== undefined) return current
     cache.batches.delete(key)
-    const pending = fetchStreamToken(channel, platform, playerType, device, red)
+    const pending = fetchStreamToken(channel, source, device, red, withVod)
       .then((token) => {
         storeCachedToken(cache, key, token)
         return token
@@ -420,18 +477,26 @@ export const openVariant = async (
     return pending
   }
 
-  let token: StreamToken
-  let master: string
   for (let attempt = 0; ; attempt++) {
     // También al reintentar: otra apertura puede haber renovado ya el token rechazado.
     const cached = readCachedToken(cache, key)
-    token = cached?.token ?? (await request())
-    // Se abrió por su cuenta. No recuperar después una preparación fallida o tardía.
-    if (cached) delete cached.prepared
+    const token = cached?.token ?? (await request())
+    const entry = cached ?? readCachedToken(cache, key)
+    // También sirven el último canal de Inicio y el que se ha abierto con el ratón o el dedo. Al
+    // cerrar solo queda la maestra, durante el mismo plazo que la de una tarjeta. startSession
+    // siempre comprueba una lista de medios actual antes de volver a ofrecer sus calidades.
+    const pending = entry?.token === token ? entry.prepared?.master : undefined
+    const preparation: Preparation = { until: Date.now() + PREPARED_MS }
+    if (source === PRIMARY_SOURCE && entry?.token === token) entry.prepared = preparation
     try {
-      master = await fetchMasterWithToken(channel, platform, token, red)
-      break
+      const shared = pending && (await waitForPending(pending))
+      const master = shared ?? (await fetchMasterWithToken(channel, platform, token, red))
+      const variant = fromMaster(master, token.expires, want)
+      preparation.source = variant
+      return variant
     } catch (error) {
+      if (entry?.prepared === preparation) delete entry.prepared
+      if (error instanceof NotLiveError) throw error
       // Un error de red puede incluir la URL completa de usher.
       if (!(error instanceof HttpError)) throw new Error("fallo de red en usher")
       const { status } = error
@@ -445,7 +510,6 @@ export const openVariant = async (
       throw error
     }
   }
-  return fromMaster(master, token.expires, want)
 }
 
 const fromMaster = (master: string, expires: number, want: Want | null): OpenedVariant => {
@@ -486,6 +550,13 @@ export const vodHour = (source: VodSource, segment: VodSegment): number | null =
   return source.recordedAt == null ? null : source.recordedAt + segment.elapsed * 1000
 }
 
+// Solo se calcula si el siguiente trozo no trae su propia hora y no hay discontinuidad.
+const nextPdt = (previous: VodSegment | undefined): string | null => {
+  if (!previous?.pdt) return null
+  const end = Date.parse(previous.pdt) + previous.duration * 1000
+  return Number.isFinite(end) ? new Date(end).toISOString() : null
+}
+
 // El VOD que Twitch graba del directo: sin anuncios insertados y unos segundos por detrás del borde. Sus trozos son
 // varios fragmentos del directo seguidos, con el mismo tiempo de contenido. Solo existe si el canal guarda VOD
 // públicos.
@@ -494,6 +565,7 @@ export class Vod implements VodSource {
   recordedAt: number | null = null
   segments: readonly VodSegment[] = []
   private url: string | null = null
+  private lastPlaylist: string | null = null
 
   constructor(
     private readonly channel: string,
@@ -501,15 +573,21 @@ export class Vod implements VodSource {
     private readonly red: Fetch = globalFetch,
   ) {}
 
-  async open(): Promise<void> {
+  async open(broadcastId?: string | null): Promise<void> {
     const device = deviceId()
-    const video = pick(
-      await gql(VOD_ID_QUERY, { login: this.channel }, device, this.red),
-      "data",
-      "user",
-      "stream",
-      "archiveVideo",
-    )
+    const cache = cacheFor(this.red)
+    const archive = readCachedToken(cache, tokenKey(this.channel, PRIMARY_SOURCE))?.token.archive
+    // Un token puede durar más que la emisión. Solo vale si la maestra confirma la misma.
+    const video =
+      archive && archive.broadcastId === broadcastId
+        ? archive
+        : pick(
+            await gql(VOD_ID_QUERY, { login: this.channel }, device, this.red),
+            "data",
+            "user",
+            "stream",
+            "archiveVideo",
+          )
     const id = pick(video, "id")
     if (typeof id !== "string") throw new Error("el canal no tiene VOD en curso")
     const recordedAt = Date.parse(String(pick(video, "recordedAt")))
@@ -518,20 +596,25 @@ export class Vod implements VodSource {
     const variant = pickVariant(await getText(vodMasterOf(id, token), {}, this.red), this.want)
     if (variant === undefined) throw new Error("el VOD no tiene vídeo")
     this.url = variant.url
+    this.lastPlaylist = null
     this.id = id
     this.recordedAt = Number.isFinite(recordedAt) ? recordedAt : null
   }
 
   async refresh(): Promise<void> {
     if (this.url === null) return
+    // Durante un relleno se consulta cada medio segundo, pero un trozo suele
+    // durar diez. No reconstruir miles de entradas si siguen siendo las mismas.
+    const text = await getText(this.url, {}, this.red)
+    if (text === this.lastPlaylist) return
     const base = this.url.split("?")[0]?.replace(/[^/]*$/, "") ?? ""
     const absolute = (name: string): string => (name.startsWith("http") ? name : base + name)
     const segments: VodSegment[] = []
     let elapsed = 0
     let duration = 0
     let map: string | null = null
-    let pdt: string | null = null
-    for (const line of (await getText(this.url, {}, this.red)).split("\n")) {
+    let pdt: string | null | undefined = null
+    for (const line of text.split("\n")) {
       if (line.startsWith("#EXT-X-MAP:")) {
         const uri = attrs(line.slice(11))["URI"]
         map = uri === undefined ? null : absolute(uri)
@@ -544,16 +627,15 @@ export class Vod implements VodSource {
           duration,
           elapsed,
           map,
-          pdt,
+          pdt: pdt === undefined ? nextPdt(segments.at(-1)) : pdt,
           url: absolute(line.trim().replace(/-unmuted\.ts$/, "-muted.ts")),
         })
         elapsed += duration
-        // El siguiente, si no trae la suya, empieza donde acaba este.
-        const start: number = pdt === null ? Number.NaN : Date.parse(pdt)
-        pdt = Number.isFinite(start) ? new Date(start + duration * 1000).toISOString() : null
+        pdt = undefined
       }
     }
     this.segments = segments
+    this.lastPlaylist = text
   }
 }
 

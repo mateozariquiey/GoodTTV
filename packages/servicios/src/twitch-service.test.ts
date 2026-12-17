@@ -57,6 +57,26 @@ const sentRequests = (): Request[] =>
   })
 
 describe("Twitch followed shelf pages", () => {
+  it("offers the known profiles before waiting for the missing photos", async () => {
+    let answer: (response: Response) => void = () => undefined
+    requests
+      .mockResolvedValueOnce(Response.json({ data: [wireStream], pagination: {} }))
+      .mockReturnValueOnce(new Promise((done) => (answer = done)))
+      .mockResolvedValueOnce(Response.json({ data: [wireStream], pagination: {} }))
+    const service = makeService()
+    const show = vi.fn()
+    const pending = service.followed({ first: 20 }, show)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(show).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ userLogin: "player1" }),
+    ])
+    const url = "https://example.com/one.png"
+    answer(Response.json({ data: [{ id: "user-1", profile_image_url: url }] }))
+    expect((await pending)[0]?.profileImageUrl).toBe(url)
+    expect((await service.followed({ first: 20 }, show))[0]?.profileImageUrl).toBe(url)
+    expect(show).toHaveBeenCalledOnce()
+  })
+
   it("keeps first-page wire parameters and batches broadcaster profiles", async () => {
     requests
       .mockResolvedValueOnce(

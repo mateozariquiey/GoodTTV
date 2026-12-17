@@ -56,6 +56,7 @@ const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 type Props = {
   // DVR-1: retrocediendo el directo de este canal, desde este segundo del VOD de la emisión en curso.
   readonly at?: number | undefined
+  readonly hueco: number
   readonly live?: string | undefined
   readonly latencyMode: LatencyMode
   readonly chatVisible: boolean
@@ -69,6 +70,7 @@ type Props = {
 export const VodView = ({
   at,
   chatVisible,
+  hueco,
   id,
   latencyMode,
   live,
@@ -88,12 +90,12 @@ export const VodView = ({
   // Cada pestaña suena por su cuenta (D48). Abierta sin verse, espera a que se mire (visibilidad.ts).
   const seen = usePageSeen()
   // Donde se dejó, también si fue en otro dispositivo: espera, con un plazo corto, a la ronda de la sincronización que
-  // esté en curso (D57). Retrocediendo un directo no hace falta: empieza donde se pide.
-  const settled = useSyncSettled(id)
+  // esté en curso (D57). Con un segundo explícito, también al retroceder un directo, ya se sabe dónde empezar.
+  const settled = useSyncSettled(at === undefined && live === undefined ? id : null)
   // Mientras esperamos el progreso solo hace falta la lista, nunca un fragmento en una posición provisional.
   // Al abrirlo desde una tarjeta o retroceder un directo, suele estar pedida ya.
   const available = loaded.kind !== "missing"
-  const waiting = !settled && live === undefined
+  const waiting = !settled
   useEffect(() => {
     if (available && seen && waiting) prefetchVodMaster(id)
   }, [available, id, seen, waiting])
@@ -109,7 +111,7 @@ export const VodView = ({
   const goLive = useCallback(() => {
     if (live !== undefined) navigate({ login: live, view: "channel" })
   }, [live])
-  useLiveReturn(live, latencyMode)
+  useLiveReturn(live, latencyMode, { hueco })
   const { state } = player
   // Ver sus VOD también cuenta para ordenar tus seguidos por los que más ves.
   useWatchTime(video?.owner.login, state.playing)

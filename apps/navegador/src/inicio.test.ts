@@ -5,7 +5,7 @@
 // (sketch). Se sustituye por lo de ahora y deja de valer con otra cuenta. Sin poder comprobarla (sin red, EXT-4), sigue
 // lo guardado y no sale la bienvenida; useAuth lo distingue de la sesión caducada y vuelve a comprobar. Va aquí porque
 // este paquete trae react-dom y jsdom.
-import type { SavedHome, StreamCard } from "@goodttv/contratos"
+import type { AppApi, SavedHome, StreamCard } from "@goodttv/contratos"
 import {
   type AuthState,
   type Home,
@@ -71,16 +71,16 @@ const following = (): readonly string[] =>
 const api = {
   auth: { snapshot: vi.fn(async (): Promise<AuthState> => MATEO) },
   catalog: {
-    followed: vi.fn(async () => [stream("carola")]),
-    popular: vi.fn(async () => []),
-    streamsByLogin: vi.fn(async () => []),
+    followed: vi.fn<AppApi["catalog"]["followed"]>(async () => [stream("carola")]),
+    popular: vi.fn<AppApi["catalog"]["popular"]>(async () => []),
+    streamsByLogin: vi.fn<AppApi["catalog"]["streamsByLogin"]>(async () => []),
   },
   home: {
     forget: vi.fn(async () => undefined),
     save: vi.fn(async () => undefined),
     saved: vi.fn(async (): Promise<SavedHome | null> => SAVED),
   },
-  recents: { list: vi.fn(async () => []) },
+  recents: { list: vi.fn<AppApi["recents"]["list"]>(async () => []) },
 }
 
 beforeEach(() => {
@@ -98,6 +98,81 @@ afterEach(() => {
 })
 
 describe("Inicio al abrir", () => {
+  it("deja abrir los seguidos antes de recibir las fotos y los populares, y guarda solo al final", async () => {
+    platform = { hls: {}, savedHome: () => null }
+    let pictures: (streams: StreamCard[]) => void = () => undefined
+    let popular: (streams: StreamCard[]) => void = () => undefined
+    api.catalog.followed.mockImplementationOnce((_input, show) => {
+      show?.([stream("carola")])
+      return new Promise((done) => (pictures = done))
+    })
+    api.catalog.popular.mockImplementationOnce(() => new Promise((done) => (popular = done)))
+    await show(MATEO)
+    expect(following()).toEqual(["carola"])
+    expect(home?.resource).toMatchObject({ preview: true })
+    expect(api.home.save).not.toHaveBeenCalled()
+    const withPhoto = { ...stream("carola"), profileImageUrl: "https://example.com/avatar.png" }
+    await act(async () => pictures([withPhoto]))
+    expect(home?.resource).toMatchObject({ value: { following: [withPhoto] } })
+    expect(api.home.save).not.toHaveBeenCalled()
+    await act(async () => popular([stream("ibai")]))
+    expect(api.home.save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ following: [withPhoto], popular: [stream("ibai")] }),
+    )
+  })
+
+  it("si falla Populares se mantienen los seguidos y se recupera la lista al refrescar", async () => {
+    platform = { hls: {}, savedHome: () => SAVED }
+    api.catalog.popular.mockRejectedValueOnce(new Error("sin respuesta"))
+    await show(MATEO)
+    expect(following()).toEqual(["carola"])
+    expect(api.home.save).not.toHaveBeenCalled()
+    await act(async () => home?.refresh())
+    expect(api.home.save).toHaveBeenCalledOnce()
+  })
+
+  it("si faltan los recientes se puede abrir el último seguido sin dar a los demás por desconectados", async () => {
+    platform = { hls: {}, savedHome: () => null }
+    const seen = { displayName: "Carola", login: "carola", watchedAt: 2 }
+    api.recents.list.mockResolvedValueOnce([seen, ...SAVED.recents])
+    api.catalog.streamsByLogin.mockImplementationOnce(never)
+    await show(MATEO)
+    expect(home?.resource).toMatchObject({
+      value: { checkingRecents: true, recents: [seen, ...SAVED.recents] },
+    })
+    if (home?.resource.kind !== "ready") throw new Error("sin seguidos")
+    expect(home.resource.value.recentLive.get("carola")).toEqual(stream("carola"))
+    expect(api.home.save).not.toHaveBeenCalled()
+  })
+
+  it("una respuesta parcial de otra sesión no sustituye lo de la cuenta actual", async () => {
+    platform = { hls: {}, savedHome: () => SAVED }
+    let publish: ((streams: StreamCard[]) => void) | undefined
+    api.catalog.followed.mockImplementationOnce((_input, show) => {
+      publish = show
+      return never()
+    })
+    await show(undefined)
+    await show({ ...MATEO, login: "otra" })
+    await act(async () => publish?.([stream("antiguo")]))
+    expect(following()).toEqual(["carola"])
+    expect(api.home.save).toHaveBeenCalledOnce()
+  })
+
+  it("ni lo guardado reciente ni la lista completa se vacían durante un refresco", async () => {
+    platform = { hls: {}, savedHome: recent }
+    api.catalog.popular.mockRejectedValueOnce(new Error("sin respuesta"))
+    await show(MATEO)
+    expect(following()).toEqual(["illojuan"])
+    await act(async () => home?.refresh())
+    expect(following()).toEqual(["carola"])
+    api.catalog.followed.mockResolvedValueOnce([stream("nuevo")])
+    api.catalog.popular.mockRejectedValueOnce(new Error("sin respuesta"))
+    await act(async () => home?.refresh())
+    expect(following()).toEqual(["carola"])
+    expect(api.home.save).toHaveBeenCalledOnce()
+  })
+
   it("con lo guardado de hace un momento, lo enseña mientras pide ya lo de ahora, sin esperar a la cuenta", async () => {
     api.home.saved.mockImplementation(async () => recent())
     api.catalog.followed.mockImplementationOnce(never)

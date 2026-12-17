@@ -146,6 +146,7 @@ beforeEach(() => {
 afterEach(() => {
   directo?.stop()
   directo = undefined
+  vi.restoreAllMocks()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -425,6 +426,55 @@ describe("createDirecto", () => {
     expect(empalmes[0]?.visits).toBe(1)
   })
 
+  it("al cerrar la página se detienen los sondeos y una petición tardía no los reinicia", async () => {
+    const { directo, empalmes } = open()
+    const request = url("/stream/uno/live.m3u8?visita=a1")
+    await directo.handle(request)
+    directo.cerrarVisita("a1")
+    expect(empalmes[0]?.stopped).toBe(true)
+    expect((await directo.handle(request)).status).toBe(410)
+    expect(empalmes).toHaveLength(1)
+  })
+
+  it("en la extensión el DVR toma el relevo y devuelve el mismo empalme al directo", async () => {
+    const { directo, empalmes } = open()
+    await directo.handle(url("/stream/uno/live.m3u8?visita=a1"))
+    await directo.handle(url("/stream/uno/precalentar?volver=1&visita=dvr"))
+    directo.cerrarVisita("a1")
+    expect(empalmes[0]?.standby).toHaveBeenCalledOnce()
+    expect(empalmes[0]?.stopped).toBe(false)
+    await directo.handle(url("/stream/uno/live.m3u8?visita=b2"))
+    directo.cerrarVisita("dvr")
+    expect(empalmes).toHaveLength(1)
+    expect(empalmes[0]?.stopped).toBe(false)
+    expect(empalmes[0]?.visits).toBe(1)
+    directo.cerrarVisita("b2")
+    expect(empalmes[0]?.stopped).toBe(true)
+  })
+
+  it("también suelta la preparación al cerrar un enlace al DVR", async () => {
+    const { directo, empalmes } = open()
+    await directo.handle(url("/stream/uno/precalentar?volver=1&visita=dvr"))
+    directo.cerrarVisita("dvr")
+    expect(empalmes[0]?.stopped).toBe(true)
+  })
+
+  it("al cerrar el DVR tras volver del fondo retira también la preparación recreada y sus avisos tardíos", async () => {
+    vi.useFakeTimers()
+    const { directo, empalmes } = open()
+    await directo.handle(url("/stream/uno/live.m3u8?visita=a1"))
+    const aviso = url("/stream/uno/precalentar?volver=1&visita=a1")
+    await directo.handle(aviso)
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(empalmes[0]?.stopped).toBe(true)
+    await directo.handle(aviso)
+    expect(empalmes[1]?.stopped).toBe(false)
+    directo.cerrarVisita("a1")
+    expect(empalmes[1]?.stopped).toBe(true)
+    expect((await directo.handle(aviso)).status).toBe(410)
+    expect(empalmes).toHaveLength(2)
+  })
+
   it("desde un enlace al DVR conserva la lista entre avisos y la suelta al salir", async () => {
     vi.useFakeTimers()
     const { directo, empalmes } = open()
@@ -689,9 +739,34 @@ describe("createDirecto", () => {
     expect((await reopenReq).status).toBe(200)
   })
 
-  it.each([false, true])(
-    "vuelve tras pasar por otra tarjeta y sirve la calidad vigente (reinicio: %s)",
-    async (restart) => {
+  it.each([
+    "lote",
+    "último",
+    "otro",
+    "cerrado",
+    "404",
+    "fin",
+    "vacía",
+    "renovada",
+    "sin respuesta",
+    "congelada",
+    "con retraso",
+  ])(
+    "reutiliza la preparación y comprueba la emisión antes de ofrecer calidades (%s)",
+    async (caso) => {
+      vi.useFakeTimers()
+      const restart = ["404", "fin", "vacía", "renovada", "sin respuesta", "congelada"].includes(
+        caso,
+      )
+      const timed = caso === "congelada" || caso === "con retraso"
+      const before = Date.now()
+      if (caso === "sin respuesta") {
+        vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          const controller = new AbortController()
+          setTimeout(() => controller.abort(), ms)
+          return controller.signal
+        })
+      }
       let masters = 0
       let lists = 0
       const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -709,14 +784,35 @@ describe("createDirecto", () => {
           return Response.json(Array.isArray(JSON.parse(String(init?.body))) ? [token] : token)
         }
         if (host === "usher.ttvnw.net") {
+          if (String(input).includes("/dos.m3u8")) return new Response("", { status: 404 })
           const resolution = ++masters === 1 ? "1920x1080" : "1280x720"
           return new Response(`#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=${resolution},FRAME-RATE=60
 https://v.example/${resolution}.m3u8`)
         }
         lists++
-        if (lists === 1) return new Response("#EXTM3U\n#EXTINF:2,anuncio\nad.ts")
-        if (restart && String(input).includes("1080")) return new Response("", { status: 404 })
+        if (timed && String(input).includes("1080")) {
+          // Un directo con 40 s de retardo real avanza. Al reiniciarse la emisión
+          // la lista anterior aún puede responder con 200 y los últimos trozos.
+          const now = caso === "congelada" ? before : Date.now()
+          const segments = [1, 2, 3, 4].map((i) => {
+            const date = new Date(now - 40_000 - (4 - i) * 2000).toISOString()
+            return `#EXT-X-PROGRAM-DATE-TIME:${date}\n#EXTINF:2,live\nhttps://v.example/${i}.ts`
+          })
+          return new Response(`#EXTM3U\n#EXT-X-TWITCH-LIVE-SEQUENCE:100\n${segments.join("\n")}`)
+        }
+        if (lists === 1 && caso !== "cerrado")
+          return new Response("#EXTM3U\n#EXTINF:2,anuncio\nad.ts")
+        if (restart && String(input).includes("1080")) {
+          if (caso === "fin") return new Response("#EXTM3U\n#EXTINF:2,live\nold.ts\n#EXT-X-ENDLIST")
+          if (caso === "vacía") return new Response("#EXTM3U\n")
+          if (caso === "sin respuesta") {
+            return new Promise((_, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(new Error("sin respuesta")))
+            })
+          }
+          return new Response("", { status: 404 })
+        }
         return new Response(
           [
             "#EXTM3U",
@@ -727,20 +823,41 @@ https://v.example/${resolution}.m3u8`)
       }
       const engine = createDirecto({ fetch })
       directo = engine
-      await engine.handle(url("/stream/precargar-tokens?canales=uno&listas=1"))
-      await vi.waitFor(() => expect(lists).toBe(1))
-      if (!restart) {
+      if (caso === "cerrado" || timed) {
+        await engine.handle(url("/stream/uno/master.m3u8?visita=antes"))
+        await vi.advanceTimersByTimeAsync(0)
+        engine.cerrarVisita("antes")
+        if (timed) await vi.advanceTimersByTimeAsync(90_000)
+      } else {
+        if (["último", "otro", "renovada"].includes(caso)) {
+          await engine.handle(url("/stream/uno/precalentar"))
+        }
+        await engine.handle(url("/stream/precargar-tokens?canales=uno&listas=1"))
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lists).toBe(1)
+      if (caso === "lote") {
         await engine.handle(url("/stream/uno/precalentar"))
-        await vi.waitFor(() => expect(lists).toBe(2))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(lists).toBe(2)
+      }
+      if (caso === "último") {
+        await vi.advanceTimersByTimeAsync(15_000)
+      } else if (["otro", "lote", "renovada"].includes(caso)) {
         await engine.handle(url("/stream/dos/precalentar"))
       }
-      const master = await engine.handle(url("/stream/uno/master.m3u8?visita=x"))
+      const opening = engine.handle(url("/stream/uno/master.m3u8?visita=x"))
+      if (caso === "sin respuesta") {
+        await vi.advanceTimersByTimeAsync(1500)
+        expect(masters).toBe(2)
+      }
+      const master = await opening
       const child = (await master.text()).split("\n").find((line) => line.startsWith("/stream/"))
       expect(child).toContain(restart ? "1280x720" : "1920x1080")
       const response = await engine.handle(url(child ?? ""))
       expect(response.status).toBe(200)
       expect(await response.text()).toContain("https://v.example/4.ts")
-      expect(masters).toBe(2)
+      expect(masters).toBe(restart ? 2 : 1)
     },
   )
 

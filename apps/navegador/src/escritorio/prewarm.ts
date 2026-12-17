@@ -36,7 +36,7 @@ export const usePointerPrewarm = (
       cancel()
       if (!(event.target instanceof Element)) return
       const link = event.target.closest<HTMLElement>(
-        'button[data-live-login], a[href^="#/canal/"], a[data-vod-id]',
+        '[data-live-login], a[href^="#/canal/"], a[data-vod-id]',
       )
       if (!link) return
       if (event.type === "pointerdown") {

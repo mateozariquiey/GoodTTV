@@ -39,8 +39,19 @@ export const alignBufferedEnd = (
 // Twitch entrega los últimos fragmentos mientras los codifica. Descargar dos segundos de vídeo en dos segundos
 // no mide la capacidad de la red. Con esas muestras hls.js baja de 1080p a 160p incluso por Ethernet. Sí cuentan
 // los ya grabados, el arranque, las descargas que se retrasan y las que dejan al reproductor casi sin datos.
-export const pacedByEncoder = (loadMs: number, duration: number, ahead: number): boolean =>
-  ahead >= 0.6 && duration > 0 && loadMs >= duration * 450 && loadMs <= duration * 1150
+export const pacedByEncoder = (
+  loadMs: number,
+  duration: number,
+  ahead: number,
+  firstByteMs = 0,
+): boolean => {
+  // La espera inicial no es tiempo de transferencia. Acotarla al 20 % del fragmento
+  // (400 ms para uno de 2 s) para no ocultar una respuesta que llega demasiado tarde.
+  const wait = Math.max(0, Math.min(firstByteMs, duration * 200))
+  return (
+    ahead >= 0.6 && duration > 0 && loadMs >= duration * 450 && loadMs - wait <= duration * 1150
+  )
+}
 
 export class LiveAbrController extends AbrController {
   // La lista se renueva mientras carga. hls.js puede cambiar el objeto Fragment y conserva sus estadísticas.
@@ -96,20 +107,31 @@ export class LiveAbrController extends AbrController {
     const resume = () => {
       if (!stats.aborted && !stats.loading.end) super.onFragLoading(event, data)
     }
-    this.check = window.setTimeout(
-      () => {
-        if (stats.aborted || stats.loading.end) return
-        const info = this.hls.mainForwardBufferInfo
-        if (!stats.loaded || !info || info.len < 0.7) return resume()
-        const bitrate = this.hls.levels[frag.level]?.bitrate
-        const received = bitrate ? (stats.loaded * 8) / bitrate : 0
-        if (Math.max(received, info.end - frag.start) < 0.15 * duration) return resume()
-        // El límite cuenta desde que empezó la petición, incluso con cabecera fMP4 o una alarma tardía.
-        const remaining = duration * 1050 - (performance.now() - stats.loading.start)
-        this.check = window.setTimeout(resume, Math.max(0, remaining))
-      },
-      Math.max(0, duration * 450 - elapsed),
-    )
+    const check = (previous?: number) => {
+      if (stats.aborted || stats.loading.end) return
+      const info = this.hls.mainForwardBufferInfo
+      if (!stats.loaded || !info) return resume()
+      const bitrate = this.hls.levels[frag.level]?.bitrate
+      const received = bitrate ? (stats.loaded * 8) / bitrate : 0
+      const progress = Math.max(received, info.end - frag.start)
+      const elapsedMs = performance.now() - stats.loading.start
+      // Si llegan pocos bytes al principio, comprobar una vez si la entrega se acelera.
+      // En un fragmento de 2 s son 200 ms más. Los bytes llegan por bloques, así que
+      // basta con recibir 150 ms de vídeo en ese intervalo si aún queda margen.
+      const reserve = 0.3
+      if (previous !== undefined) {
+        if (info.len < reserve || progress - previous < 0.075 * duration) return resume()
+      } else if (progress < 0.15 * duration || info.len < 0.7) {
+        const delay = duration * 550 - elapsedMs
+        if (delay <= 0 || info.len < reserve + delay / 1000 || progress < 0.1 * duration)
+          return resume()
+        this.check = window.setTimeout(() => check(progress), delay)
+        return
+      }
+      // El límite cuenta desde que empezó la petición, incluso con cabecera fMP4 o una alarma tardía.
+      this.check = window.setTimeout(resume, Math.max(0, duration * 1050 - elapsedMs))
+    }
+    this.check = window.setTimeout(check, Math.max(0, duration * 450 - elapsed))
   }
 
   // Sin aviso del navegador (Firefox, un cambio de caudal en la misma red), los fragmentos
@@ -145,7 +167,12 @@ export class LiveAbrController extends AbrController {
     const ahead = this.hls.mainForwardBufferInfo?.len ?? 0
     const paced =
       this.atEdge.has(frag.stats) &&
-      pacedByEncoder(loading.end - loading.start, frag.duration, ahead)
+      pacedByEncoder(
+        loading.end - loading.start,
+        frag.duration,
+        ahead,
+        loading.first - loading.start,
+      )
     const previous = this.downlink
     const network = networkInfo()
     this.downlink = network?.downlink

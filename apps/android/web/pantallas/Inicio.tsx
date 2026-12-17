@@ -3,6 +3,7 @@ import {
   type Clave,
   type FollowedOrder,
   formatViewers,
+  type HomeChannels,
   type HomeData,
   type HomeSketch,
   previewAt,
@@ -11,6 +12,7 @@ import {
   tMensaje,
   unfinishedVods,
   useGuestPopular,
+  usePinSection,
   usePreviewVersion,
   useRefreshOnReturnHome,
   useRefreshWhileVisible,
@@ -18,7 +20,10 @@ import {
 } from "@goodttv/interfaz"
 import {
   ArrowsDownUpIcon,
+  CaretDownIcon,
+  CaretRightIcon,
   MagnifyingGlassIcon,
+  PushPinIcon,
   SquaresFourIcon,
   UserIcon,
 } from "@phosphor-icons/react"
@@ -136,13 +141,14 @@ const Recientes = ({
 }) => (
   <ul className="recientes">
     {channels.map((channel) => {
-      const state = !known ? "" : channel.live === true ? " reciente--vivo" : " reciente--fuera"
+      const confirmed = known && channel.live !== undefined
+      const state = !confirmed ? "" : channel.live === true ? " reciente--vivo" : " reciente--fuera"
       return (
         <li key={channel.login}>
           <a className={`reciente${state}`} {...linkProps(channel, onOpen)}>
             <Avatar name={channel.displayName} size={56} url={channel.profileImageUrl} />
             <span className="reciente__nombre">{channel.displayName}</span>
-            {known ? (
+            {confirmed ? (
               <span className="oculto">
                 {channel.live === true ? t("En directo") : t("Desconectado")}
               </span>
@@ -164,6 +170,8 @@ export const Inicio = ({
   onRetry,
   onRetryAccount,
   order,
+  pinned,
+  pinsStatus,
   popular,
   recents,
   resource,
@@ -181,6 +189,8 @@ export const Inicio = ({
   readonly onRetry: () => Promise<void>
   readonly onRetryAccount: () => Promise<void>
   readonly order: FollowedOrder
+  readonly pinned: readonly Channel[]
+  readonly pinsStatus: HomeChannels["pinsStatus"]
   readonly popular: readonly Channel[]
   readonly recents: readonly Channel[]
   readonly resource: Resource<HomeData>
@@ -198,14 +208,22 @@ export const Inicio = ({
   // Con vídeos a medias, se elige arriba qué ver: debajo de la lista de canales hacía falta recorrerla entera.
   const [vista, setVista] = useState<"directo" | "videos">("directo")
   const enVideos = vista === "videos" && vods.length > 0
+  const { expanded, status, toggleCollapsed, hasPins, excluded, listKey } = usePinSection(
+    pinned,
+    pinsStatus,
+  )
+  const total = following.length + pinned.length
   const enDirecto = (
     <>
       {t("En directo")}
-      {following.length > 0 ? <span className="seccion__cuenta">{following.length}</span> : null}
+      {total > 0 ? <span className="seccion__cuenta">{total}</span> : null}
     </>
   )
   const guestShown = !signedIn && resource.kind === "ready" && unreachable === undefined
   const guest = useGuestPopular(guestShown)
+  const populares = signedIn
+    ? popular
+    : guest.channels.filter((channel) => !excluded.includes(channel.login))
   // Sin cuenta, «Populares ahora» va al ritmo de los directos con cuenta (que los traen en su carga): se piden otra vez
   // cada 2 min con Inicio a la vista y al volver a él. Sin esto eran los de cuando se abrió la app, con sus miniaturas.
   const { refresh: refreshPopular } = guest
@@ -218,10 +236,15 @@ export const Inicio = ({
   const listed = resource.kind === "ready" ? resource.updatedAt : undefined
   const loadedAt = signedIn ? listed : guest.updatedAt
   const previews = usePreviewVersion(!hidden, loadedAt)
-  const page = useVisibleStreamTokens(!hidden && !enVideos && unreachable === undefined, loadedAt, {
-    preload: precargarCanales,
-    warmConnections: abrirConexiones,
-  })
+  // Al desplegar, preparar también los directos que acaban de entrar en la lista.
+  const page = useVisibleStreamTokens(
+    !hidden && !enVideos && unreachable === undefined,
+    listKey(loadedAt),
+    {
+      preload: precargarCanales,
+      warmConnections: abrirConexiones,
+    },
+  )
   // Tirar para refrescar: los directos (sin cuenta, también los populares), sus miniaturas y los vídeos a medias. Sin
   // poder comprobar la cuenta, o con Inicio en error, lo mismo que «Reintentar».
   const refrescar = (): Promise<unknown> => {
@@ -233,7 +256,7 @@ export const Inicio = ({
     if (resource.kind === "error") return onRetry()
     return Promise.all([onRefresh(), guestShown ? guest.refresh() : undefined])
   }
-  // Sin poder comprobar la cuenta no se pide nada a Twitch: lo que se ve, si hay algo, es lo de la última vez.
+  // Sin poder comprobar la cuenta, los seguidos que se ven son los de la última vez.
   const notice =
     unreachable === undefined ? null : (
       <div className="aviso aviso--alerta" role="alert">
@@ -246,7 +269,44 @@ export const Inicio = ({
         <Reintentar onRetry={onRetryAccount} />
       </div>
     )
+  // Cuando nadie emite, el encabezado sigue a la vista sin cambiar lo que se eligió al plegar.
+  const Caret = expanded ? CaretDownIcon : CaretRightIcon
+  const fijados = !hasPins ? null : (
+    <section className="fijados">
+      <h2>
+        <button
+          aria-expanded={expanded}
+          className="fijados__boton"
+          disabled={pinned.length === 0}
+          onClick={toggleCollapsed}
+          type="button"
+        >
+          <PushPinIcon aria-hidden="true" />
+          {t("Fijados")}
+          <span className="fijados__estado">{status}</span>
+          {!expanded && pinned.length > 0 ? (
+            <span className="fijados__avatares">
+              {pinned.slice(0, 3).map((channel) => (
+                <Avatar
+                  key={channel.login}
+                  name={channel.displayName}
+                  size={26}
+                  url={channel.profileImageUrl}
+                />
+              ))}
+              <span className="oculto">
+                {pinned.map((channel) => channel.displayName).join(", ")}
+              </span>
+            </span>
+          ) : null}
+          {pinned.length === 0 ? null : <Caret aria-hidden="true" />}
+        </button>
+      </h2>
+      {expanded ? <Lista channels={pinned} onOpen={onOpen} version={previews.version} /> : null}
+    </section>
+  )
   let body: ReactNode
+  const cargando = resource.kind === "loading" && !signedIn
   if (resource.kind === "error") {
     body = (
       <div className="aviso">
@@ -256,14 +316,14 @@ export const Inicio = ({
         </button>
       </div>
     )
-  } else if (resource.kind === "loading" && !signedIn) {
+  } else if (cargando) {
     // Sin cuenta, o sin saber aún si la hay: ni la bienvenida ni «Seguir viendo» hasta tener lo de verdad.
     body = notice ?? <p className="nota">{t("Cargando…")}</p>
   } else {
     body = (
       <>
         {notice}
-        {signedIn || vods.length > 0 ? (
+        {(signedIn && !hasPins) || vods.length > 0 ? (
           <div className="seccion seccion--con-boton">
             {vods.length === 0 ? (
               <h2>{enDirecto}</h2>
@@ -288,7 +348,7 @@ export const Inicio = ({
                 </button>
               </div>
             )}
-            {signedIn && !enVideos ? <Orden onOrder={onOrder} order={order} /> : null}
+            {signedIn && !enVideos && !hasPins ? <Orden onOrder={onOrder} order={order} /> : null}
           </div>
         ) : null}
         {enVideos ? (
@@ -299,17 +359,27 @@ export const Inicio = ({
           </ul>
         ) : (
           <>
+            {fijados}
             {signedIn ? (
               <section>
+                {hasPins && following.length > 0 ? (
+                  <div className="seccion seccion--con-boton">
+                    <h2>
+                      {t("Siguiendo")}
+                      <span className="seccion__cuenta">{following.length}</span>
+                    </h2>
+                    <Orden onOrder={onOrder} order={order} />
+                  </div>
+                ) : null}
                 {resource.kind === "loading" && (sketch?.following ?? 0) > 0 ? (
                   <Huecos count={sketch?.following ?? 0} />
                 ) : resource.kind === "loading" ? (
                   <p className="nota">{t("Cargando…")}</p>
-                ) : following.length === 0 ? (
-                  <p className="nota">{t("Ninguno de tus seguidos está en directo ahora.")}</p>
-                ) : (
+                ) : following.length > 0 ? (
                   <Lista channels={following} onOpen={onOpen} version={previews.version} />
-                )}
+                ) : pinned.length === 0 ? (
+                  <p className="nota">{t("Ninguno de tus seguidos está en directo ahora.")}</p>
+                ) : null}
               </section>
             ) : (
               <div className="bienvenida">
@@ -334,14 +404,10 @@ export const Inicio = ({
                 />
               </section>
             )}
-            {popular.length + guest.channels.length > 0 ? (
+            {populares.length > 0 ? (
               <section>
                 <h2 className="seccion">{t("Populares ahora")}</h2>
-                <Lista
-                  channels={signedIn ? popular : guest.channels}
-                  onOpen={onOpen}
-                  version={previews.version}
-                />
+                <Lista channels={populares} onOpen={onOpen} version={previews.version} />
               </section>
             ) : (sketch?.popular ?? 0) > 0 || guest.loading ? (
               <section>
@@ -394,7 +460,10 @@ export const Inicio = ({
         </a>
       </header>
       <Refrescar alRefrescar={refrescar} />
-      <main className="inicio__cuerpo">{body}</main>
+      <main className="inicio__cuerpo">
+        {resource.kind === "error" || cargando ? fijados : null}
+        {body}
+      </main>
     </div>
   )
 }

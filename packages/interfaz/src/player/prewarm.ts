@@ -1,6 +1,7 @@
 import type { LatencyMode } from "@goodttv/contratos"
 import { useEffect } from "react"
 import { usePageVisible } from "../page-visible"
+import { usePlatform } from "../platform"
 import { chosenLiveQuality } from "./live-quality"
 
 type NetworkInformationLike = {
@@ -109,13 +110,22 @@ export const warmStreamConnections = (): void => {
 // Precalentar: pide al directo que abra ya el empalme de un canal que probablemente se va a abrir, sin parar el que
 // suena. Al abrirlo, el arranque lleva ya ese adelanto (abrir las sesiones de Twitch, a veces el directo publicado).
 // Con la calidad que se va a pedir: con otra, el directo abriría el canal otra vez.
-export const prewarmStream = (login: string, mode: LatencyMode, hint?: "press" | "dvr"): void => {
+export const prewarmStream = (
+  login: string,
+  mode: LatencyMode,
+  hint?: "press" | "dvr",
+  visit?: { readonly id: string; readonly hueco: number },
+): void => {
   const query = new URLSearchParams({ modo: mode })
   const quality = chosenLiveQuality()
   if (quality !== null) query.set("q", quality)
   else query.set("q0", initialAbrHint().q0)
   if (hint === "press") query.set("pulsado", "1")
   if (hint === "dvr") query.set("volver", "1")
+  if (visit) {
+    query.set("visita", visit.id)
+    if (visit.hueco > 0) query.set("hueco", String(visit.hueco))
+  }
   void fetch(`/stream/${login}/precalentar?${query}`).catch(() => undefined)
 }
 
@@ -124,16 +134,21 @@ export const prewarmStream = (login: string, mode: LatencyMode, hint?: "press" |
 export const useLiveReturn = (
   login: string | undefined,
   mode: LatencyMode,
-  prepare: (login: string, mode: LatencyMode, hint: "dvr") => void = prewarmStream,
+  { hueco = 0, prepare = prewarmStream }: { hueco?: number; prepare?: typeof prewarmStream } = {},
 ): void => {
   const visible = usePageVisible()
+  const { closeStream } = usePlatform()
   useEffect(() => {
     if (!login || !visible) return undefined
-    const ping = () => prepare(login, mode, "dvr")
+    const visit = closeStream && { hueco, id: crypto.randomUUID().replaceAll("-", "") }
+    const ping = () => prepare(login, mode, "dvr", visit)
     ping()
     const timer = setInterval(ping, 20_000)
-    return () => clearInterval(timer)
-  }, [login, mode, prepare, visible])
+    return () => {
+      clearInterval(timer)
+      if (visit) closeStream?.(visit.id, hueco)
+    }
+  }, [closeStream, hueco, login, mode, prepare, visible])
 }
 
 // Precalienta un canal cuando lleva «dwellMs» señalado (el ratón encima, el foco en él); null: ninguno.

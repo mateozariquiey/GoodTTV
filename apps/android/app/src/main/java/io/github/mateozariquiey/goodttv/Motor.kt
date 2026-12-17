@@ -96,7 +96,7 @@ class Motor private constructor(app: Context, private val ruta: String) {
         return peticion
     }
 
-    // Desde el hilo principal, al terminar o cancelar el relevo. Si se perdió el motor o el aviso,
+    // Desde el hilo principal, al cerrar un directo o terminar o cancelar el relevo. Si se perdió el motor o el aviso,
     // las listas se paran igualmente al vencer el plazo de inactividad.
     fun cerrarVisita(visita: String) {
         if (!caido) pagina?.postMessage(JSONObject().put("cerrarVisita", visita).toString())

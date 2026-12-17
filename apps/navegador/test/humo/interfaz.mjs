@@ -200,9 +200,12 @@ const run = async (name, launch) => {
     )
 
     await browser.click('a[href="#/ajustes"]')
+    // En un perfil nuevo, al terminar de leer la sincronización aparece su formulario
+    // encima del idioma. Esperar a que esté antes de calcular dónde hacer clic, también al recargar.
+    const syncReady = `document.querySelector("#sync-code") !== null`
     step(
       "el engranaje abre Ajustes",
-      await waitFor(`document.body.innerText.includes("Retraso del directo")`),
+      await waitFor(`document.body.innerText.includes("Retraso del directo") && ${syncReady}`),
     )
 
     // El idioma (issue #1): cambia sin recargar y se recuerda; «Sistema» aquí es español (--lang=es).
@@ -218,7 +221,7 @@ const run = async (name, launch) => {
     step(
       "el idioma se recuerda al recargar",
       await waitFor(
-        `globalThis.antesDeRecargar !== true && document.body.innerText.includes("Stream delay") && document.querySelector('input[name="idioma"][value="en"]')?.checked === true`,
+        `globalThis.antesDeRecargar !== true && ${syncReady} && document.body.innerText.includes("Stream delay") && document.querySelector('input[name="idioma"][value="en"]')?.checked === true`,
       ),
     )
     await idioma("sistema")

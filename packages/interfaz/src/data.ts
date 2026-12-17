@@ -18,7 +18,12 @@ import { usePlatform } from "./platform"
 
 export type Resource<Value> =
   | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly updatedAt: number; readonly value: Value }
+  | {
+      readonly kind: "ready"
+      readonly updatedAt: number
+      readonly value: Value
+      readonly preview?: true
+    }
   | { readonly kind: "error"; readonly message: string }
 
 const errorMessage = (error: unknown): string => {
@@ -27,7 +32,11 @@ const errorMessage = (error: unknown): string => {
   return text.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, "")
 }
 
-export const useResource = <Value>(load: (() => Promise<Value>) | undefined) => {
+type Preview<Value> = (value: Value) => void
+
+export const useResource = <Value>(
+  load: ((preview: Preview<Value>) => Promise<Value>) | undefined,
+) => {
   const [resource, setResource] = useState<Resource<Value>>({ kind: "loading" })
   // What another loader returned (signed out, then in) does not answer the new one: back to loading, in this same
   // render, so it is never shown as if it did. Functions go in state through updaters, or React would call them.
@@ -42,7 +51,17 @@ export const useResource = <Value>(load: (() => Promise<Value>) | undefined) => 
     generation.current += 1
     const current = generation.current
     try {
-      const value = await load()
+      // Durante una primera carga se puede enseñar lo que ya ha llegado. Un refresco
+      // conserva la última respuesta completa hasta tener otra completa.
+      const value = await load((partial) => {
+        if (current !== generation.current) return
+        const updatedAt = Date.now()
+        setResource((previous) =>
+          previous.kind === "ready" && !previous.preview
+            ? previous
+            : { kind: "ready", preview: true, updatedAt, value: partial },
+        )
+      })
       if (current === generation.current)
         setResource({ kind: "ready", updatedAt: Date.now(), value })
     } catch (error) {
@@ -61,6 +80,9 @@ export const useResource = <Value>(load: (() => Promise<Value>) | undefined) => 
   }, [run])
   useEffect(() => {
     void run()
+    return () => {
+      generation.current += 1
+    }
   }, [run])
   return { refresh: run, resource, retry }
 }
@@ -142,6 +164,7 @@ export type HomeData = {
   readonly following: readonly StreamCard[]
   readonly popular: readonly StreamCard[]
   readonly recentLive: ReadonlyMap<string, StreamCard>
+  readonly checkingRecents?: true
   readonly recents: readonly RecentChannel[]
 }
 
@@ -196,20 +219,57 @@ export const useGuestPopular = (
   }
 }
 
-export const loadHome = async (signedIn: boolean): Promise<HomeData> => {
-  const recents = await window.api.recents.list()
-  if (!signedIn) return { following: [], popular: [], recentLive: new Map(), recents }
-  const [following, popular, recentStreams] = await Promise.all([
-    window.api.catalog.followed({ first: 100 }),
-    window.api.catalog.popular(idiomaDelCatalogo()),
-    window.api.catalog.streamsByLogin(recents.map((recent) => recent.login)),
-  ])
-  return {
-    following,
-    popular,
-    recentLive: new Map(recentStreams.map((stream) => [stream.userLogin, stream])),
-    recents,
+export const loadHome = async (
+  signedIn: boolean,
+  preview?: Preview<HomeData>,
+): Promise<HomeData> => {
+  const recentList = window.api.recents.list()
+  if (!signedIn)
+    return { following: [], popular: [], recentLive: new Map(), recents: await recentList }
+
+  // Los seguidos se pueden abrir sin esperar a las fotos, Populares ni el estado de
+  // los recientes. Hasta conocer su estado, marcar solo los directos ya confirmados.
+  let following: readonly StreamCard[] | undefined
+  let popular: readonly StreamCard[] | undefined
+  let recents: readonly RecentChannel[] = []
+  let recentLive: ReadonlyMap<string, StreamCard> | undefined
+  const data = (streams: readonly StreamCard[]): HomeData => {
+    return {
+      ...(recentLive ? {} : { checkingRecents: true }),
+      following: streams,
+      popular: popular ?? [],
+      recentLive: recentLive ?? new Map(streams.map((stream) => [stream.userLogin, stream])),
+      recents,
+    }
   }
+  const show = () => {
+    if (following?.length) preview?.(data(following))
+  }
+  const onStreams = (streams: readonly StreamCard[]) => {
+    following = streams
+    show()
+  }
+  const primary = window.api.catalog.followed({ first: 100 }, onStreams).then((streams) => {
+    if (!popular || !recentLive) onStreams(streams)
+    return streams
+  })
+  const others = Promise.allSettled([
+    window.api.catalog.popular(idiomaDelCatalogo()).then((streams) => {
+      popular = streams
+      show()
+    }),
+    recentList.then(async (list) => {
+      recents = list
+      if (list.length > 0) show()
+      const streams = await window.api.catalog.streamsByLogin(list.map((recent) => recent.login))
+      recentLive = new Map(streams.map((stream) => [stream.userLogin, stream]))
+      show()
+    }),
+  ])
+  const [streams, sections] = await Promise.all([primary, others])
+  // Si falta una sección, conservar lo que se ve sin sustituir el Inicio guardado.
+  for (const section of sections) if (section.status === "rejected") throw section.reason
+  return data(streams)
 }
 
 type Account = Extract<AuthSnapshot, { readonly kind: "authenticated" }>
@@ -298,16 +358,21 @@ export const useHome = (auth: AuthState | undefined) => {
   // otra mientras tanto), se pide otra vez, para no guardar lo de una como si fuera de la otra.
   const canLoad = known || (auth === undefined && usable !== undefined)
   const login = shown?.kind === "authenticated" ? shown.login : undefined
+  // Solo las versiones que leen Inicio en la propia página pueden adelantar una parte de la respuesta.
   const load = useMemo(
-    () => (canLoad ? () => loadHome(login !== undefined) : undefined),
-    [canLoad, login],
+    () =>
+      canLoad
+        ? (preview: Preview<HomeData>) => loadHome(login !== undefined, savedHome && preview)
+        : undefined,
+    [canLoad, login, savedHome],
   )
   const home = useResource(load)
   const resource = useMemo((): Resource<HomeData> => {
     const current = home.resource
     // Lo pedido antes de saber la cuenta puede fallar porque la sesión ha caducado: eso lo dirá la cuenta.
     const failedEarly = auth === undefined && current.kind === "error"
-    if (current.kind === "ready" || usable === undefined) return failedEarly ? LOADING : current
+    if ((current.kind === "ready" && !current.preview) || usable === undefined)
+      return failedEarly ? LOADING : current
     // Lo guardado, si es reciente, o si no se puede comprobar la cuenta (con el aviso). Si falla la primera carga, como
     // cuando falla un refresco: se sigue viendo lo último bueno (el refresco periódico lo reintenta).
     if (auth?.kind === "unreachable" || Date.now() - usable.savedAt < SAVED_HOME_FRESH_MS) {
@@ -335,7 +400,7 @@ export const useHome = (auth: AuthState | undefined) => {
     if (auth?.kind !== "authenticated") {
       setSaved(null)
       void window.api.home.forget().catch(() => undefined)
-    } else if (home.resource.kind === "ready") {
+    } else if (home.resource.kind === "ready" && !home.resource.preview) {
       const latest = toSavedHome(auth, home.resource.value, Date.now())
       setSaved(latest)
       void window.api.home.save(latest).catch(() => undefined)

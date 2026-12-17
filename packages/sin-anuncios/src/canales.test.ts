@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import {
   categoryStreams,
   channelByLogin,
+  liveChannels,
   popularStreams,
   searchChannels,
   topCategories,
@@ -248,5 +249,34 @@ describe("categoryStreams", () => {
     expect(await categoryStreams("no-existe", {}, missing.red)).toBeNull()
     expect(await categoryStreams("../ajustes", {}, missing.red)).toBeNull()
     expect(missing.red).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("liveChannels", () => {
+  it("consulta los fijados por lotes y distingue canales sin directo e inexistentes", async () => {
+    const { red, bodies } = fakeRed({
+      data: {
+        users: [
+          illojuan,
+          null,
+          { ...cine, stream: { ...cine.stream, createdAt: "2026-12-17", title: "Hola" } },
+        ],
+      },
+    })
+    expect(await liveChannels([], red)).toEqual([])
+    const logins = ["illojuan", "inexistente", "cineillojuan"]
+    expect(await liveChannels(logins, red)).toMatchObject([
+      { login: "cineillojuan", viewers: 1378, title: "Hola" },
+    ])
+    expect(bodies).toMatchObject([{ variables: { logins } }])
+  })
+  it("una consulta incompleta o con errores no significa que nadie emita", async () => {
+    for (const result of [
+      { data: { users: [] } },
+      { data: { users: [null] }, errors: [{}] },
+      { data: { users: [{}] } },
+    ]) {
+      await expect(liveChannels(["ibai"], fakeRed(result).red)).rejects.toThrow()
+    }
   })
 })

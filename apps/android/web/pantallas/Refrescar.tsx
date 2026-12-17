@@ -81,12 +81,24 @@ export const Refrescar = ({ alRefrescar }: { readonly alRefrescar: () => Promise
         setBajado(0)
       })
     }
+    // Un touchmove que puede cancelar el gesto obliga a la WebView a esperar
+    // a JavaScript para desplazar. Solo hace falta arriba del todo.
+    let escucha = false
+    const alDesplazar = (): void => {
+      const arriba = pantalla.scrollTop <= 0
+      if (arriba === escucha) return
+      escucha = arriba
+      if (arriba) pantalla.addEventListener("touchmove", mover, { passive: false })
+      else pantalla.removeEventListener("touchmove", mover)
+    }
+    alDesplazar()
+    pantalla.addEventListener("scroll", alDesplazar, { passive: true })
     pantalla.addEventListener("touchstart", empezar, { passive: true })
-    pantalla.addEventListener("touchmove", mover, { passive: false })
     pantalla.addEventListener("touchend", soltar, { passive: true })
     pantalla.addEventListener("touchcancel", soltar, { passive: true })
     return () => {
       montado = false
+      pantalla.removeEventListener("scroll", alDesplazar)
       pantalla.removeEventListener("touchstart", empezar)
       pantalla.removeEventListener("touchmove", mover)
       pantalla.removeEventListener("touchend", soltar)

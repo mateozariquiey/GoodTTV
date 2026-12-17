@@ -227,6 +227,10 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   IPC (D44). Un canal abierto por la dirección
   (o, en la TV, por su nombre) se completa con `catalog.channel`: su nombre, su foto y su id, que el chat necesita
   también sin directo (en la extensión y Android, `useChannelDetails`, en `channel-details.ts`).
+  En la extensión y Android, al confirmar se lanza la búsqueda pendiente sin esperar a que pase el
+  plazo entre pulsaciones. Se reutiliza la última lista con resultados durante 15 s en la misma
+  página, por ejemplo al volver del canal en Android. Si la selección queda quieta 300 ms y está
+  en directo, se prepara ese canal.
 - **El directorio de categorías (D49),** en las tres: como invitado, también con cuenta, por el GraphQL público
   (`topCategories` y `categoryStreams`, en `canales.ts`; `guestCatalog` los convierte en `catalog.categories` y
   `catalog.category`, que en la TV van por IPC). Las más vistas con sus espectadores y sus canales, y los directos de una
@@ -243,6 +247,12 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   lista y la renueva siempre; sin cuenta, también «Populares ahora» (`useGuestPopular().refresh`), que además se piden
   solos cada 2 min con Inicio a la vista, en la extensión y en Android. En la extensión, F5, que carga la página con una
   versión nueva. La TV no la usa.
+- **Fijados en la extensión y Android (D58).** La ficha usa `usePins`. Inicio y la columna usan `usePinSection`
+  y reciben los directos de `useHomeChannels`. Al cambiar los fijados o al refrescar Inicio, `usePinnedStreams`
+  pide los directos por nombre, en lotes de 50 y sin depender de la cuenta (`catalog.live`, `liveChannels` en
+  `canales.ts`). La consulta es independiente de Inicio y no sale si no hay fijados. Mientras carga o si falla,
+  conserva los directos conocidos de seguidos y populares. Las flechas recorren primero los fijados y luego los
+  demás seguidos. «Seguir viendo» conserva el historial entero.
 - **Tus seguidos, por espectadores o «Recomendado para ti»** (la extensión y Android): Helix solo los da por espectadores; el
   orden recomendado es propio, con los minutos que suena cada canal en GoodTTV, en directo o en sus VOD, que pesan la
   mitad cada 14 días (`watch-time.ts`, en `@goodttv/interfaz`, en `localStorage`), y luego los abiertos hace poco.
@@ -310,11 +320,11 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   reproductor anterior y se vuelve a intentar tras 15 s, mientras la app siga sin verse.
 - **Imagen en imagen (la extensión, D32):** `togglePictureInPicture` de `useHlsPlayer` y `useVodPlayer` sobre su
   `<video>`, con el botón donde el navegador tiene la API (`PictureInPictureButton.tsx`).
-- **«Seguir viendo», en todos tus dispositivos (D57),** en la extensión y en Android, sin servidor propio y desactivada
+- **«Seguir viendo» y canales fijados en todos tus dispositivos (D57 y D58),** en la extensión y en Android, sin servidor propio y desactivada
   hasta que se activa en Ajustes. La hace `@goodttv/servicios` (`sync/`), detrás de `window.api.sync`:
   - **`codigo.ts`:** el código que empareja los dispositivos (25 letras) y lo que sale de él, la clave que firma y la
     que cifra (AES-GCM, con el texto comprimido antes).
-  - **`documento.ts`:** lo que se comparte (los recientes y por dónde va cada VOD) y cómo se junta: de cada canal y de
+  - **`documento.ts`:** lo que se comparte (fijados, recientes y avance de los VOD) y cómo se junta: de cada canal y de
     cada vídeo, la versión más reciente. Lo que llega de fuera se valida con los esquemas de `@goodttv/contratos`
     (`sync.ts`).
   - **`relays.ts`:** lo mínimo de Nostr. Un evento firmado por dispositivo, que el relay sustituye por el siguiente, y
@@ -325,7 +335,7 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
     cuanto otro dispositivo publica.
 
   Lo de aquí entra y sale por las mismas operaciones que usan las pantallas: `LocalStore.mergeRecents` (los
-  recientes, dentro de su bloqueo) y `vodProgressStore` (`vod-progress.ts`, en `@goodttv/interfaz`, que cada app le pasa
+  recientes, dentro de su bloqueo), `pinStore` (fijados en `pins.ts`) y `vodProgressStore` (`vod-progress.ts`, en `@goodttv/interfaz`, que cada app le pasa
   a `createPageApi`). Así, una ronda no pisa lo que se guarda mientras habla con los relays. Las pantallas avisan con
   `sync.changed(urgente)`: `recents.add` y la pausa de un VOD salen enseguida, y el avance de un VOD que suena, una vez
   por minuto. Al abrir un VOD esperan a la ronda en curso (`useSyncSettled`), y al llegar algo de otro dispositivo
@@ -357,6 +367,12 @@ src/fondo.ts           abre GoodTTV o trae al frente la pestaña con esa vista; 
   - **`useHome` pide los directos al abrir** si lo guardado dice que había cuenta, sin esperar a comprobarla; al llegar
     la cuenta, la misma carga sigue. Lo pedido antes de saberla, si falla, no es un error hasta que la cuenta lo diga
     (puede ser que la sesión haya caducado).
+
+  En la extensión y Android, si aún no hay datos recientes, los seguidos se pueden abrir en cuanto
+  llega su lista. Las fotos, Populares y el estado de los recientes se completan después.
+  `preview` identifica estos resultados parciales. Solo se guarda la respuesta completa y solo
+  si todavía corresponde a la misma carga y cuenta. Si se abre un canal antes de que llegue la foto,
+  se completa tanto en la ficha como en los recientes.
 
   Mientras llega, lo que se vio la última vez con esa cuenta (`window.api.home`, sin tokens) si es de hace menos de
   5 min (`SAVED_HOME_FRESH_MS`); si es más viejo, `useHome` da su forma (`sketch`: cuántos directos había en cada lista
@@ -535,8 +551,12 @@ existía porque su `parent` lo exigía.
   Cuando Twitch entrega un fragmento mientras lo codifica, tardar dos segundos en descargar dos apenas dice nada
   de la red. `LiveAbrController` descarta esas muestras si aún queda vídeo por reproducir. Para esos
   fragmentos cortos y junto al directo, primero comprueba si van llegando datos y queda margen.
-  Después devuelve a hls.js la decisión de cancelar una descarga lenta. Así, aunque el navegador
-  retrase los temporizadores de una pestaña oculta, los dos no toman decisiones a la vez. En la cuadrícula
+  Si al principio llegan pocos bytes, comprueba una vez más si la entrega se acelera. En un
+  fragmento de 2 s lo hace a los 900 y 1100 ms y exige otros 150 ms de vídeo entre las dos
+  mediciones, con al menos 300 ms por reproducir. Después devuelve a hls.js la decisión de cancelar una descarga
+  lenta. Así, aunque el navegador retrase los temporizadores de una pestaña oculta, los dos no
+  toman decisiones a la vez. Para determinar si la descarga completa tardó demasiado, se descuenta
+  la espera del primer byte, con un tope del 20 % de la duración del fragmento. En la cuadrícula
   el primer pedido ya tiene en cuenta el tamaño de cada celda. Si el navegador notifica una mejora clara de la conexión, el
   automático puede volver a tantear una calidad mayor. Sin ese aviso, usa la velocidad del primer bloque,
   de 8 KiB a 160p y de 16 KiB a 360p o 480p. Tras un bloque lento hacen falta dos rápidos seguidos,
@@ -563,15 +583,22 @@ existía porque su `parent` lo exigía.
   medios por canal, sin audio ni vídeo. Así puede pasar el anuncio de entrada mientras se elige canal.
   En Android solo se hace con wifi sin límite y en la extensión se omite si detecta red móvil, lenta
   o ahorro de datos. La sesión vale hasta cinco minutos o hasta que caduque el token en la caché.
-  Al abrir o precalentar se pide la lista actual de la calidad elegida. Si falla o terminó la emisión,
-  se abre una sesión nueva antes de ofrecer las calidades. El clic nunca espera a estas precargas de listas.
+  También se guarda la maestra del último canal abierto o precalentado. Si la maestra aún está
+  en camino, se comparte hasta que lleve 250 ms en vuelo. El clic pide la lista actual de su
+  calidad sin esperar la descarga de la lista de medios adelantada. Si tarda más de 1,5 s,
+  falla, está vacía, terminó la emisión o el retraso creció más de 20 s desde la primera lista con
+  hora, se abre una sesión nueva antes de ofrecer las calidades.
 - **Precalentar un canal** (`/stream/<canal>/precalentar`). La extensión lo hace con el ratón, Android al
   soltar el dedo tras un toque y la TV con 400 ms de foco. También se puede preparar el último canal visto al
   volver a Inicio si sigue en directo. Se abre la sesión principal sin interrumpir lo que suena. Cuando se abre
   el canal se activan los respaldos y el VOD. Si las primeras listas solo traen anuncios de entrada,
   se busca ya la maestra del VOD. Para reproducirlo hay que esperar a que ninguna sesión traiga directo.
-  Si nadie abre el canal, se deja de sondear a los 5-10 s. En la TV, pulsar después de ese
-  plazo con el foco quieto supone abrir de nuevo el canal. Si al abrir un directo en automático
+  Si el acceso se pide al abrir y el modo usa la grabación, en la misma consulta se pide su id.
+  Solo se usa cuando coincide la emisión de la maestra. Si falta o cambió, se vuelve a consultar.
+  Si nadie abre el canal, se deja de sondear a los 5-10 s. Al cerrar un vídeo en la extensión o
+  Android, se retira la visita sin esperar al temporizador. Al retroceder a la grabación se deja
+  el directo listo en la misma celda hasta que se vuelve o se cierra esa visita.
+  Si al abrir un directo en automático
   se estima que cabe más calidad, solo la primera maestra da preferencia al fragmento
   preparado antes de subir. En la extensión debe seguir disponible en la caché.
   En Android el motor sabe que pidió el fragmento, pero Media3 puede tener que pedirlo
@@ -636,10 +663,16 @@ existía porque su `parent` lo exigía.
   y en Android, además (D31):
   - la lista va dentro de un bloque (`chat__scroller`, `chat__marco`): Chrome no maqueta aparte a una hija de una
     rejilla o de un flex, aunque lleve `contain: strict`. La de la TV aún lo es;
-  - el chat va en su propio componente (`ChannelChat`, `CanalChat`): un lote no vuelve a pintar el canal;
+  - el chat va en su propio componente (`ChannelChat`, `CanalChat`). Un lote tampoco vuelve a
+    pintar el cuadro de escritura ni el selector de emotes. Con el dedo sobre los mensajes se
+    suspende la bajada automática hasta que termine el gesto, aunque se retire el mensaje tocado;
   - los mensajes más antiguos se quitan por tandas (`CHAT_TRIM`, en `useChat`): la lista guarda entre 150 y 200;
   - en la extensión, la lista tiene fondo opaco: así Chrome compone su desplazamiento sin perder los subpíxeles del
     texto (en pantallas a 1x, sin fondo, no lo hacía).
+
+En EventSub, cada visita abre su cola de mensajes. Los emotes y las insignias se piden al conectar.
+Pasados 500 ms, la cola avanza con lo que haya llegado. Los mensajes siguientes incorporan los
+catálogos en cuanto están disponibles. Se vuelve a consultar su caché como máximo una vez por minuto.
 
 **Un directo que se queda parado** (`player/stuck.ts`, en la extensión y la TV): un error fatal de medios se recupera
 (`recoverMediaError`) hasta tres veces seguidas, y el cuarto deja «No se pudo preparar el directo sin anuncios.» con

@@ -205,9 +205,15 @@ export interface AppApi {
     readonly snapshot: () => Promise<AuthSnapshot>
   }
   readonly catalog: {
-    readonly followed: (input: ListInput) => Promise<readonly StreamCard[]>
+    // Dentro de la página se pueden mostrar los directos mientras llegan las fotos que falten.
+    readonly followed: (
+      input: ListInput,
+      onStreams?: (streams: readonly StreamCard[]) => void,
+    ) => Promise<readonly StreamCard[]>
     readonly search: (input: SearchInput) => Promise<readonly ChannelCard[]>
     readonly streamsByLogin: (logins: readonly string[]) => Promise<readonly StreamCard[]>
+    // Fijados en directo, también sin cuenta (extensión y Android).
+    readonly live?: (logins: readonly string[]) => Promise<readonly StreamCard[]>
     // Si la cuenta sigue a ese canal (SEG-1, con user:read:follows); solo la extensión y Android lo enseñan.
     readonly follows?: (broadcasterId: string) => Promise<boolean>
     // Un canal por su nombre, sin cuenta: para completar uno abierto por la dirección. null si no existe.

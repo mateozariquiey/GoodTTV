@@ -2,6 +2,7 @@ import { type Channel, type FollowedOrder, formatViewers, idiomaActual, t } from
 import { ArrowsDownUpIcon, CheckIcon, PlusIcon, SidebarSimpleIcon } from "@phosphor-icons/react"
 import { type Ref, useCallback, useEffect, useRef, useState } from "react"
 import { Avatar } from "./Avatar"
+import { type PinList, Pins } from "./Pins"
 import { routeHash } from "./routes"
 
 // Tus seguidos en directo, siempre a mano para cambiar de canal. Plegada, solo avatares (el nombre, al pasar el
@@ -14,8 +15,12 @@ const orders = (): readonly (readonly [FollowedOrder, string, string])[] => [
   ["espectadores", t("Espectadores"), t("De más a menos espectadores")],
 ]
 
-const compact = (): Intl.NumberFormat =>
-  new Intl.NumberFormat(idiomaActual(), { notation: "compact" })
+const viewers: Partial<Record<ReturnType<typeof idiomaActual>, Intl.NumberFormat>> = {}
+const compact = (): Intl.NumberFormat => {
+  const language = idiomaActual()
+  viewers[language] ??= new Intl.NumberFormat(language, { notation: "compact" })
+  return viewers[language]
+}
 
 export const Sidebar = ({
   channels,
@@ -28,6 +33,7 @@ export const Sidebar = ({
   onOpen,
   onOrder,
   order,
+  pins,
   placeholders,
   ref,
   signedIn,
@@ -42,11 +48,15 @@ export const Sidebar = ({
   readonly onOpen: (channel: Channel) => void
   readonly onOrder: (order: FollowedOrder) => void
   readonly order: FollowedOrder
+  readonly pins: PinList
   readonly placeholders: number // los huecos que pintar mientras carga: los que había la última vez
   readonly ref: Ref<HTMLElement>
   readonly signedIn: boolean
 }) => (
   <aside aria-label={t("Siguiendo")} className="sidebar" ref={ref}>
+    <Pins pins={pins}>
+      <ChannelList channels={pins.pinned} current={current} onOpen={onOpen} onAdd={onAdd} />
+    </Pins>
     <div className="sidebar__head">
       <h2 className="sidebar__title">{t("Siguiendo")}</h2>
       {signedIn && !collapsed ? <OrderMenu onOrder={onOrder} order={order} /> : null}
@@ -84,58 +94,74 @@ export const Sidebar = ({
         {t("para ver aquí a quién sigues.")}
       </p>
     ) : channels.length === 0 ? (
-      <p className="sidebar__note">{t("Ninguno de tus seguidos está en directo.")}</p>
+      pins.pinned.length === 0 ? (
+        <p className="sidebar__note">{t("Ninguno de tus seguidos está en directo.")}</p>
+      ) : null
     ) : (
-      <ul className="sidebar__list">
-        {channels.map((channel) => (
-          <li key={channel.login}>
-            <a
-              aria-current={channel.login === current ? "page" : undefined}
-              className="sidebar__channel"
-              data-live-login={channel.live ? channel.login : undefined}
-              href={routeHash({ login: channel.login, view: "channel" })}
-              onClick={(event) => {
-                event.preventDefault()
-                onOpen(channel)
-              }}
-              title={[
-                channel.displayName,
-                channel.category,
-                channel.viewerCount === undefined
-                  ? undefined
-                  : t("{n} espectadores", { n: formatViewers(channel.viewerCount) }),
-              ]
-                .filter((part) => part !== undefined && part !== "")
-                .join(" · ")}
-            >
-              <Avatar name={channel.displayName} url={channel.profileImageUrl} />
-              <span className="sidebar__text">
-                <b className="sidebar__name">{channel.displayName}</b>
-                <span className="sidebar__line">
-                  <span className="sidebar__category">{channel.category}</span>
-                  <span className="live-count">
-                    <i aria-hidden="true" />
-                    {channel.viewerCount === undefined ? "" : compact().format(channel.viewerCount)}
-                  </span>
-                </span>
-              </span>
-            </a>
-            {onAdd === undefined ? null : (
-              <button
-                aria-label={`${t("Añadir a la cuadrícula")}: ${channel.displayName}`}
-                className="sidebar__add"
-                onClick={() => onAdd(channel)}
-                title={t("Añadir a la cuadrícula")}
-                type="button"
-              >
-                <PlusIcon />
-              </button>
-            )}
-          </li>
-        ))}
-      </ul>
+      <ChannelList channels={channels} current={current} onOpen={onOpen} onAdd={onAdd} />
     )}
   </aside>
+)
+
+const ChannelList = ({
+  channels,
+  current,
+  onOpen,
+  onAdd,
+}: {
+  readonly channels: readonly Channel[]
+  readonly current: string | undefined
+  readonly onOpen: (channel: Channel) => void
+  readonly onAdd: ((channel: Channel) => void) | undefined
+}) => (
+  <ul className="sidebar__list">
+    {channels.map((channel) => (
+      <li key={channel.login}>
+        <a
+          aria-current={channel.login === current ? "page" : undefined}
+          className="sidebar__channel"
+          data-live-login={channel.live ? channel.login : undefined}
+          href={routeHash({ login: channel.login, view: "channel" })}
+          onClick={(event) => {
+            event.preventDefault()
+            onOpen(channel)
+          }}
+          title={[
+            channel.displayName,
+            channel.category,
+            channel.viewerCount === undefined
+              ? undefined
+              : t("{n} espectadores", { n: formatViewers(channel.viewerCount) }),
+          ]
+            .filter((part) => part !== undefined && part !== "")
+            .join(", ")}
+        >
+          <Avatar name={channel.displayName} url={channel.profileImageUrl} />
+          <span className="sidebar__text">
+            <b className="sidebar__name">{channel.displayName}</b>
+            <span className="sidebar__line">
+              <span className="sidebar__category">{channel.category}</span>
+              <span className="live-count">
+                <i aria-hidden="true" />
+                {channel.viewerCount === undefined ? "" : compact().format(channel.viewerCount)}
+              </span>
+            </span>
+          </span>
+        </a>
+        {onAdd === undefined ? null : (
+          <button
+            aria-label={`${t("Añadir a la cuadrícula")}: ${channel.displayName}`}
+            className="sidebar__add"
+            onClick={() => onAdd(channel)}
+            title={t("Añadir a la cuadrícula")}
+            type="button"
+          >
+            <PlusIcon />
+          </button>
+        )}
+      </li>
+    ))}
+  </ul>
 )
 
 // El orden de la columna, en un menú como el de Twitch. Se cierra al elegir, con Esc o con un clic fuera.

@@ -3,6 +3,7 @@ import {
   type Channel,
   channelToShow,
   lineupOf,
+  PinSaveNotice,
   prefetchStreamTokens,
   useAppStatus,
   useAuth,
@@ -24,6 +25,7 @@ import {
   addToGrid,
   gridEnabled,
   gridFrom,
+  huecoOf,
   lastActive,
   lastGrid,
   rememberActive,
@@ -79,7 +81,19 @@ export const Desktop = () => {
   } = usePreferences()
   // Al abrir, lo que se vio la última vez mientras se comprueba la cuenta y llega lo de ahora (useHome).
   const home = useHome(account.auth)
-  const { auth, refresh, resource, signedIn, sketch, unreachable } = home
+  const { auth, refresh: refreshHome, resource, signedIn, sketch, unreachable } = home
+  const data = resource.kind === "ready" ? resource.value : undefined
+  // Tus seguidos, por espectadores o primero los que más ves (watch-time.ts), en la columna, en Inicio y para ↑ ↓.
+  const [order, setOrder] = useFollowedOrder()
+  const lists = useHomeChannels(data, sketch, order)
+  const { following, pinned, popular, recents, refreshPins } = lists
+
+  const refresh = useCallback(
+    async (load = refreshHome) => {
+      await Promise.all([load(), refreshPins()])
+    },
+    [refreshHome, refreshPins],
+  )
   useRefreshWhileVisible(refresh, REFRESH_MS)
   // Lo que cambia otra pestaña (goodttv.tsx): entrar o salir de la cuenta, o las preferencias.
   const { reload: reloadAccount } = account
@@ -97,14 +111,8 @@ export const Desktop = () => {
   // Lo que llega de otro dispositivo (la sincronización, D57): «Seguir viendo», al día sin recargar.
   const synced = useSyncedVersion()
   useEffect(() => {
-    if (synced > 0) void refresh()
-  }, [refresh, synced])
-
-  const data = resource.kind === "ready" ? resource.value : undefined
-  // Tus seguidos, por espectadores o primero los que más ves (watch-time.ts), en la columna, en Inicio y para ↑ ↓.
-  const [order, setOrder] = useFollowedOrder()
-  const lists = useHomeChannels(data, sketch, order)
-  const { following, popular, recents } = lists
+    if (synced > 0) void refreshHome()
+  }, [refreshHome, synced])
 
   // El último canal abierto desde una lista o la búsqueda, con lo que se sabía de él; si se llega por la dirección,
   // lo que digan las listas.
@@ -136,8 +144,14 @@ export const Desktop = () => {
   const lineup = useMemo(() => lineupOf(channel?.login, lists), [channel, lists])
 
   const knownChannels = useMemo(
-    () => [...following, ...popular, ...recents, ...(opened === undefined ? [] : [opened])],
-    [following, opened, popular, recents],
+    () => [
+      ...pinned,
+      ...following,
+      ...popular,
+      ...recents,
+      ...(opened === undefined ? [] : [opened]),
+    ],
+    [following, opened, pinned, popular, recents],
   )
   // Solo abrir un empalme completo de antemano si el último canal visto sigue en directo.
   const visible = usePageVisible()
@@ -170,7 +184,10 @@ export const Desktop = () => {
     if (started !== channel?.login) setStarted(undefined)
   }, [channel?.login, started])
   const sidebar = useVisibleStreamTokens(
-    started === channel?.login && !theater && unreachable === undefined && following.length > 0,
+    started === channel?.login &&
+      !theater &&
+      unreachable === undefined &&
+      following.length + pinned.length > 0,
     started, // una vez por canal, sin volver a pedir en cada refresco de los seguidos
     { sidebar: true },
   )
@@ -205,6 +222,7 @@ export const Desktop = () => {
       {visible && preferencesLoaded ? (
         <PointerPrewarm current={channel?.login} recents={recents} mode={preferences.latencyMode} />
       ) : null}
+      <PinSaveNotice />
       <TopBar
         account={auth?.kind === "authenticated" ? auth : undefined}
         inCategories={route.view === "categories" || route.view === "category"}
@@ -213,6 +231,7 @@ export const Desktop = () => {
       />
       <Sidebar
         channels={following}
+        pins={lists}
         collapsed={collapsed}
         current={channel?.login}
         failed={resource.kind === "error" || unreachable !== undefined}
@@ -277,6 +296,7 @@ export const Desktop = () => {
           <VodView
             at={route.at}
             chatVisible={preferences.chatVisible}
+            hueco={gridOn && route.live ? huecoOf(route.live) : 0}
             id={route.id}
             latencyMode={preferences.latencyMode}
             live={route.live}
@@ -299,9 +319,10 @@ export const Desktop = () => {
         ) : (
           <HomeView
             following={following}
+            pins={lists}
             onOpen={open}
-            onRetry={home.retry}
-            onRetryAccount={account.reload}
+            onRetry={() => refresh(home.retry)}
+            onRetryAccount={() => refresh(account.reload)}
             popular={popular}
             recents={recents}
             synced={synced}

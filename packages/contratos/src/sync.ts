@@ -1,8 +1,17 @@
 import { z } from "zod"
+import { LoginSchema } from "./contracts"
 
-// La sincronización entre dispositivos (D57; la extensión y Android): lo que comparten es «Seguir viendo», los canales
+// La sincronización entre dispositivos (D57; la extensión y Android): los canales fijados y «Seguir viendo», los canales
 // recientes (RecentChannelSchema, en contracts.ts) y por dónde va cada VOD. Lo que llega de otro dispositivo se valida
 // con estos esquemas antes de tocar lo guardado aquí.
+
+// Conservamos también el último «desfijar» para que una copia vieja de otro dispositivo no lo deshaga.
+export const PinChangeSchema = z.object({
+  login: LoginSchema,
+  pinned: z.boolean(),
+  updatedAt: z.number().int().nonnegative(),
+})
+export type PinChange = z.infer<typeof PinChangeSchema>
 
 // Por dónde va un VOD (vod-progress.ts, en @goodttv/interfaz), con los límites de lo que guarda la app: lo que llega de
 // fuera no puede ocupar más.

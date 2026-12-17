@@ -36,6 +36,7 @@ import { ChatPanel, type ChatWriting } from "./ChatPanel"
 import { huecoOf } from "./cuadricula"
 import { useFullscreen } from "./fullscreen"
 import { PictureInPictureButton } from "./PictureInPictureButton"
+import { PinButton } from "./Pins"
 import {
   ChatButton,
   ControlsMenu,
@@ -492,6 +493,7 @@ export const ChannelView = ({
                 )}
               </a>
             )}
+            <PinButton login={channel.login} />
             <a
               aria-label={t("Abrir en twitch.tv")}
               className="icon-button"

@@ -12,10 +12,12 @@ import {
   useChatAtBottom,
   useChatCompose,
   useChatEmotes,
+  useIdioma,
   wordAt,
 } from "@goodttv/interfaz"
 import { ArrowDownIcon, PaperPlaneRightIcon, SmileyIcon } from "@phosphor-icons/react"
 import {
+  memo,
   type PointerEvent as ReactPointerEvent,
   type Ref,
   useCallback,
@@ -75,8 +77,7 @@ export const Chat = ({
             { delay },
           )
         : undefined))
-  // Lo propio sale abajo: la lista vuelve a seguir los mensajes nuevos.
-  const onSent = useCallback(() => {
+  const seguirMensajes = useCallback(() => {
     stick.current = true
     setAtBottom(true)
   }, [])
@@ -137,12 +138,10 @@ export const Chat = ({
           // iba abajo, sigue abajo (useChatAtBottom la baja).
           onScroll={(event) => {
             const element = event.currentTarget
-            if (element.clientHeight !== alto.current) {
-              alto.current = element.clientHeight
-              if (stick.current) return
-            }
-            stick.current =
-              element.scrollHeight - element.scrollTop - element.clientHeight < STICK_PX
+            const anterior = alto.current
+            alto.current = element.clientHeight
+            if (anterior > 0 && anterior !== alto.current && stick.current) return
+            stick.current = element.scrollHeight - element.scrollTop - alto.current < STICK_PX
             setAtBottom(stick.current)
           }}
           ref={list}
@@ -157,6 +156,7 @@ export const Chat = ({
           <button
             onClick={() => {
               const element = list.current
+              seguirMensajes()
               if (element !== null) element.scrollTop = element.scrollHeight
             }}
             type="button"
@@ -166,7 +166,7 @@ export const Chat = ({
         </div>
       )}
       {canWrite ? (
-        <Escribir emotes={chat.emotes} handle={composer} onSent={onSent} send={send} />
+        <Escribir emotes={chat.emotes} handle={composer} onSent={seguirMensajes} send={send} />
       ) : writing === "vincular" ? (
         <p className="chat__nota">
           {t("Para escribir, vuelve a vincular la cuenta (el avatar, arriba).")}
@@ -185,7 +185,8 @@ export const Chat = ({
 
 // La caja para escribir: el botón o «Enviar» en el teclado (useChatCompose). Los emotes se piden la primera vez que se
 // va a escribir (al tocar la caja o la cara), no al abrir el canal.
-const Escribir = ({
+// Un lote de mensajes no cambia la caja ni la lista de emotes abierta.
+const Escribir = memo(function Escribir({
   emotes,
   handle,
   onSent,
@@ -195,7 +196,8 @@ const Escribir = ({
   readonly handle: Ref<EscribirHandle>
   readonly onSent: () => void
   readonly send: (text: string) => Promise<string | null>
-}) => {
+}) {
+  useIdioma()
   const { change, error, submit, text } = useChatCompose(send, onSent)
   const input = useRef<HTMLInputElement>(null)
   const [focused, setFocused] = useState(false)
@@ -309,4 +311,4 @@ const Escribir = ({
       </form>
     </>
   )
-}
+})

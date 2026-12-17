@@ -20,7 +20,7 @@ el [diario](#el-diario), un archivo por versión publicada. Cómo se lanza cada 
 
 ## Las tres versiones, hoy
 
-La [0.7.2](verificacion/0.7.2.md) reduce la espera al elegir un directo con anuncio de entrada.
+La [0.8.0](verificacion/0.8.0.md) reúne los canales fijados y las mejoras de Inicio, chat y reproducción.
 Las pruebas posteriores se recogen en el [diario de lo aún sin publicar](verificacion/sin-publicar.md).
 
 ### Extensión
@@ -133,5 +133,6 @@ tienen añadidos posteriores al final.
 | [0.7.0.md](verificacion/0.7.0.md) | 21-30 nov | La pausa larga en el directo, tirar para refrescar y las miniaturas al día (D56), la sincronización entre dispositivos (D57) y el aviso de reanudación |
 | [0.7.1.md](verificacion/0.7.1.md) | 30 nov-14 dic | Arranque de directos y grabaciones, saltos en Android, «Seguir viendo» y «Últimos mensajes» en la extensión |
 | [0.7.2.md](verificacion/0.7.2.md) | 17 dic | Directos con anuncio de entrada y sin grabación pública |
-| [sin-publicar.md](verificacion/sin-publicar.md) | Desde el 17 dic | Lo que se compruebe después de la 0.7.2 |
+| [0.8.0.md](verificacion/0.8.0.md) | 17 dic | Canales fijados, Inicio, búsqueda, chat, gestos y reproducción |
+| [sin-publicar.md](verificacion/sin-publicar.md) | Desde el 17 dic | Lo que se compruebe después de la 0.8.0 |
 

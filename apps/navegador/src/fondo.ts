@@ -29,9 +29,11 @@ const findTab = async (query: TabQuery) => {
 const OPENING_MS = 5000
 const opening = new Map<string, { readonly at: number; readonly tab: Promise<chrome.tabs.Tab> }>()
 
-const focus = async (tabId: number, windowId: number): Promise<void> => {
-  await chrome.tabs.update(tabId, { active: true })
-  await chrome.windows.update(windowId, { focused: true })
+const focus = async (tabId: number): Promise<boolean> => {
+  const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => undefined)
+  if (tab === undefined) return false
+  await chrome.windows.update(tab.windowId, { focused: true })
+  return true
 }
 
 const recentlyOpened = (view: string): Promise<chrome.tabs.Tab> | undefined => {
@@ -44,10 +46,11 @@ const openPage = async (login: string | undefined, from?: chrome.tabs.Tab): Prom
   const pending = recentlyOpened(view)
   if (pending !== undefined) {
     const tab = await pending.catch(() => undefined)
-    if (tab?.id !== undefined) return focus(tab.id, tab.windowId)
+    if (tab?.id !== undefined && (await focus(tab.id))) return
+    if (opening.get(view)?.tab === pending) opening.delete(view)
   }
   const found = await findTab({ goodttv: "busca", login: login ?? null })
-  if (found !== undefined) return focus(found.tabId, found.windowId)
+  if (found !== undefined && (await focus(found.tabId))) return
   if (recentlyOpened(view) !== undefined) return // otra pulsación la abrió mientras se buscaba
   const beside =
     from?.id !== undefined && from.id >= 0
@@ -58,7 +61,12 @@ const openPage = async (login: string | undefined, from?: chrome.tabs.Tab): Prom
     ...beside,
   })
   opening.set(view, { at: Date.now(), tab })
-  await tab
+  try {
+    await tab
+  } catch (error) {
+    if (opening.get(view)?.tab === tab) opening.delete(view)
+    console.warn("No se pudo abrir la pestaña de GoodTTV", error)
+  }
 }
 
 // El idioma del menú: el de la página, que lo deja en chrome.storage porque aquí no llega localStorage (goodttv.tsx). Si

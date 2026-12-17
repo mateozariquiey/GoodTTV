@@ -64,6 +64,7 @@ class MainActivity : Activity() {
     // Lo que dicen ahora los ajustes del PiP (si entra solo y su botón de pausa), para no rehacerlos cada segundo.
     private var pipActivo: Boolean? = null
     private var pipPausado: Boolean? = null
+    private val actualizarOrigenPip = Runnable { pip() }
 
     // Tras salir de la pantalla completa (vertical a la fuerza), cuando el teléfono está derecho se suelta la orientación:
     // con el giro automático activado vuelve a seguir al teléfono, y si no, se queda en vertical.
@@ -160,7 +161,12 @@ class MainActivity : Activity() {
                 avisarPagina("goodttv-mini", JSONObject().put("accion", "cerrar"))
             },
             alPausar = { reproductor.pausar(it) },
-            alMover = { caja.post { pip() } }, // tras colocarse
+            // Actualizar el origen tras colocarse, sin rehacer las acciones del PiP en
+            // cada movimiento del dedo. La reproducción y la pausa se avisan al momento.
+            alMover = {
+                caja.removeCallbacks(actualizarOrigenPip)
+                caja.postDelayed(actualizarOrigenPip, 80)
+            },
         )
         // Al registro, solo los relevos entre solo audio y vídeo y los fallos (pocos, sin datos de la sesión): para ver en el
         // teléfono cómo fue cada uno.
@@ -385,6 +391,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (actual?.get() === this) actual = null
+        if (::caja.isInitialized) caja.removeCallbacks(actualizarOrigenPip)
         if (::reproductor.isInitialized) {
             reproductor.destruir()
             unregisterReceiver(pausaPip)

@@ -88,7 +88,7 @@ export const syncJoinFailure = (reason: JoinFailure): string =>
 // Lo que dice Ajustes, igual en la extensión y en Android.
 export const syncIntro = (): string =>
   t(
-    "Sigue en otro dispositivo con GoodTTV lo que ves en este: «Seguir viendo» y por dónde va cada vídeo.",
+    "Sincroniza tus canales fijados, «Seguir viendo» y por dónde va cada vídeo entre tus dispositivos con GoodTTV.",
   )
 
 // Qué sale del dispositivo y quién lo ve: se dice antes de activarla, y sigue a la vista después.
@@ -129,12 +129,12 @@ export const useSyncedVersion = (): number => {
 
 // Si ya se puede decidir dónde reanudar un VOD (key: su id): sin sincronización, enseguida; con ella, cuando acaba la
 // ronda en curso, o tras su plazo (1,5 s). Así, al abrirlo nada más volver a la app, empieza donde se dejó en el otro
-// dispositivo, y no donde se quedó en este.
-export const useSyncSettled = (key: string): boolean => {
+// dispositivo, y no donde se quedó en este. Con un destino explícito (key nula) no hay que esperar.
+export const useSyncSettled = (key: string | null): boolean => {
   const [settled, setSettled] = useState(() => (window.api.sync === undefined ? key : undefined))
   useEffect(() => {
     const { sync } = window.api
-    if (sync === undefined) {
+    if (key === null || sync === undefined) {
       setSettled(key)
       return undefined
     }
@@ -146,5 +146,5 @@ export const useSyncSettled = (key: string): boolean => {
       active = false
     }
   }, [key])
-  return settled === key
+  return key === null || settled === key
 }

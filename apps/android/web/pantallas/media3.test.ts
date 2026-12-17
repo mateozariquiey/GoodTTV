@@ -6,18 +6,75 @@ import { act, createElement, useEffect, useRef } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { android } from "../api"
-import { recibirFichaVod, seguirVod, useMedia3Vod } from "./media3"
+import { recibirFichaVod, seguirVod, useDeslizarParaVolver, useMedia3Vod } from "./media3"
 
 vi.mock("../api", () => ({
-  android: { canalMinimizar: vi.fn(), vodAbrir: vi.fn(), vodIrA: vi.fn(), vodPreparar: vi.fn() },
+  android: {
+    canalMinimizar: vi.fn(),
+    videoZona: vi.fn(),
+    vodAbrir: vi.fn(),
+    vodIrA: vi.fn(),
+    vodPreparar: vi.fn(),
+  },
 }))
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 afterEach(() => {
+  vi.useRealTimers()
   localStorage.clear()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   vi.restoreAllMocks()
+})
+
+it("desplaza el vídeo con la pantalla sin medir cada paso y lo centra si se interrumpe el regreso", () => {
+  vi.useFakeTimers()
+  vi.stubGlobal("devicePixelRatio", 2.5)
+  const volver = vi.fn()
+  const video = document.createElement("div")
+  const pantalla = document.createElement("div")
+  pantalla.appendChild(video)
+  const medir = vi
+    .spyOn(video, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0.125, 384, 216.25))
+  const Canal = () => {
+    useDeslizarParaVolver(useRef(video), useRef(pantalla), volver, true)
+    return null
+  }
+  const root = createRoot(document.createElement("div"))
+  const dedo = (type: string, clientY: number) => {
+    video.dispatchEvent(
+      new PointerEvent(type, { clientY, isPrimary: true, pointerId: 1, pointerType: "touch" }),
+    )
+  }
+  try {
+    act(() => root.render(createElement(Canal)))
+    dedo("pointerdown", 10)
+    for (let y = 25; y <= 55; y += 5) dedo("pointermove", y)
+    expect(medir).toHaveBeenCalledTimes(1)
+    expect(pantalla.style.transform).toBe("translateY(45px)")
+    expect(android.videoZona).toHaveBeenLastCalledWith(0, 113, 960, 540)
+    dedo("pointercancel", 55)
+    vi.advanceTimersByTime(35)
+    dedo("pointerdown", 30)
+    dedo("pointerup", 30)
+    vi.advanceTimersByTime(200)
+    expect(pantalla.style.transform).toBe("")
+    expect(android.videoZona).toHaveBeenLastCalledWith(0, 0, 960, 541)
+    expect(volver).not.toHaveBeenCalled()
+    dedo("pointerdown", 10)
+    dedo("pointermove", 35)
+    dedo("pointerup", 35)
+    vi.advanceTimersByTime(200)
+    expect(pantalla.style.transform).toBe("")
+    expect(volver).not.toHaveBeenCalled()
+    dedo("pointerdown", 10)
+    dedo("pointermove", 40)
+    dedo("pointerup", 130)
+    expect(volver).toHaveBeenCalledOnce()
+  } finally {
+    act(() => root.unmount())
+  }
 })
 
 const fichaDe = (id: string): VideoDetail => ({

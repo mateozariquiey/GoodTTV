@@ -1,7 +1,6 @@
 import {
   type ChatBadge,
   type ChatBatch,
-  type ChatEmote,
   type ChatEvent,
   ChatEventSchema,
   type ChatStatus,
@@ -27,6 +26,8 @@ const MAX_BACKOFF_MS = 30_000
 // dropped first; moderation and status events are always kept.
 const MAX_PENDING_MESSAGES = 300
 const MAX_QUEUED_EVENTS = 600
+const DECORATION_WAIT_MS = 500
+const RECHECK_CATALOGS_MS = 60_000
 
 export class ChatScopeError extends Error {
   public constructor() {
@@ -107,6 +108,42 @@ const TargetedEventSchema = z.object({
 // generation, so nothing from an older socket (including a half-done reconnect) can come back.
 type Socket = { readonly generation: number; readonly socket: ChatSocket; sessionId?: string }
 
+// Each visit has its own queue. A slow provider on the previous channel must not
+// delay the new one or use up its allowance of pending messages.
+const channelQueue = (api: ChatApi, broadcasterId: string) => {
+  let emotes: EmoteLookup = new Map()
+  let badges: ReadonlyMap<string, ChatBadge> = new Map()
+  let checkedAt = 0
+  const load = () => {
+    checkedAt = Date.now()
+    // The catalogs have their own expiration. Keep the last working ones during a refresh.
+    return Promise.allSettled([
+      api.emotes(broadcasterId).then((value) => {
+        emotes = value
+      }),
+      api.badges(broadcasterId).then((value) => {
+        badges = value
+      }),
+    ])
+  }
+  // Start alongside the socket. If one provider lags, deliver text with what we have.
+  const pending = new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, DECORATION_WAIT_MS)
+    void load().then(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+  return {
+    message(event: z.infer<typeof MessageEventSchema>) {
+      if (Date.now() - checkedAt >= RECHECK_CATALOGS_MS) void load()
+      return messageEvent(event, emotes, badges)
+    },
+    pending,
+    size: 0,
+  }
+}
+
 export class EventSubChat {
   readonly #api: ChatApi
   readonly #createSocket: (url: string) => ChatSocket
@@ -124,8 +161,7 @@ export class EventSubChat {
   #retryTimer: ReturnType<typeof setTimeout> | undefined
   #keepaliveMs = 40_000
   #failures = 0
-  #pending: Promise<void> = Promise.resolve()
-  #pendingMessages = 0
+  #incoming: ReturnType<typeof channelQueue> | undefined
 
   public constructor(options: ChatOptions) {
     this.#api = options.api
@@ -142,9 +178,7 @@ export class EventSubChat {
     this.#broadcasterId = broadcasterId
     this.#queue = []
     clearTimeout(this.#retryTimer)
-    // Warm the per-channel caches while the socket connects.
-    void this.#api.emotes(broadcasterId).catch(() => undefined)
-    void this.#api.badges(broadcasterId).catch(() => undefined)
+    this.#incoming = channelQueue(this.#api, broadcasterId)
     this.#status("connecting")
     void this.#start(session)
     return session
@@ -153,6 +187,7 @@ export class EventSubChat {
   public close(): void {
     this.#session += 1
     this.#broadcasterId = undefined
+    this.#incoming = undefined
     this.#queue = []
     clearTimeout(this.#flushTimer)
     this.#flushTimer = undefined
@@ -259,34 +294,24 @@ export class EventSubChat {
   }
 
   #onNotification(subscription: string, event: Record<string, unknown>): void {
-    const broadcasterId = this.#broadcasterId
-    if (broadcasterId === undefined || event["broadcaster_user_id"] !== broadcasterId) return
-    const session = this.#session
+    const incoming = this.#incoming
+    if (!incoming || event["broadcaster_user_id"] !== this.#broadcasterId) return
     if (subscription === "channel.chat.message") {
-      const parsed = MessageEventSchema.safeParse(event)
       // Too far behind (slow emote providers, a flood): skip chat lines rather than grow.
-      if (!parsed.success || this.#pendingMessages >= MAX_PENDING_MESSAGES) return
-      this.#pendingMessages += 1
-      // Keep arrival order while the channel's emotes and badges finish loading.
-      this.#pending = this.#pending.then(async () => {
-        try {
-          if (session !== this.#session) return
-          const [emotes, badges] = await Promise.all([
-            this.#api.emotes(broadcasterId).catch(() => new Map<string, ChatEmote>()),
-            this.#api.badges(broadcasterId).catch(() => new Map<string, ChatBadge>()),
-          ])
-          if (session !== this.#session) return
-          this.#push(messageEvent(parsed.data, emotes, badges))
-        } finally {
-          this.#pendingMessages -= 1
-        }
+      if (incoming.size >= MAX_PENDING_MESSAGES) return
+      const parsed = MessageEventSchema.safeParse(event)
+      if (!parsed.success) return
+      incoming.size += 1
+      incoming.pending = incoming.pending.then(() => {
+        incoming.size -= 1
+        if (incoming === this.#incoming) this.#push(incoming.message(parsed.data))
       })
       return
     }
     const target = TargetedEventSchema.safeParse(event)
     if (!target.success) return
-    this.#pending = this.#pending.then(() => {
-      if (session !== this.#session) return
+    incoming.pending = incoming.pending.then(() => {
+      if (incoming !== this.#incoming) return
       if (subscription === "channel.chat.clear") this.#push({ kind: "clear" })
       if (subscription === "channel.chat.message_delete" && target.data.message_id !== undefined) {
         this.#push({ kind: "delete", messageId: target.data.message_id })

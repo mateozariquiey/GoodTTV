@@ -19,6 +19,7 @@ import {
   type OpenedVariant,
   openVariant,
   PRIMARY_SOURCE,
+  playlistDelayIncrease,
   preparedVariant,
   probeTime,
   Vod,
@@ -31,9 +32,11 @@ const POLL_MS = 2000
 // La principal también puede traer anuncio de entrada. En ese caso se adelantan los respaldos.
 const SOURCES = [PRIMARY_SOURCE, "embed", "site", "popout"]
 const HEDGE_OPEN_MS = 4000 // margen amplio para 3G/Metro: solo abre respaldos antes si la primaria tarda de verdad (o ante anuncio/error al instante)
+// Si la lista de otra visita ya no responde, queda tiempo para abrir de nuevo antes de los respaldos.
+const CHECK_PREPARED_MS = 1500
 const BACKUP_DELAY_MS = 4500 // dejamos la red libre para que el reproductor arranque y estabilice el búfer inicial
 const BACKUP_STEP_MS = 1200 // separación entre aperturas de respaldo en segundo plano para no saturar enlaces lentos
-const VOD_DEFER_MS = 6000 // posponer la apertura del VOD (2 GQL + 1 usher) hasta que el vídeo ya reproduzca
+const VOD_DEFER_MS = 6000 // posponer la apertura del VOD hasta que el vídeo ya reproduzca
 const CACHED_PLAYLIST_TTL_MS = 2500 // ventana breve para absorber recargas _HLS_msn en vuelo justo tras cambiar de calidad
 const STALL_MS = 20_000 // una lista que no avanza en este tiempo (fin o reinicio de la emisión) se vuelve a abrir
 const VOD_RETURN_WAIT_MS = 25_000 // al volver del relleno, cuánto se espera al VOD antes de saltarse lo que falte
@@ -193,7 +196,7 @@ export class Empalme {
   private primary: OpenedVariant | undefined
   private readonly red: Fetch | undefined
   private readonly warmedHosts = new Set<string>()
-  private readonly fetchPlaylist: (url: string) => Promise<string>
+  private readonly fetchPlaylist: (url: string, timeoutMs?: number) => Promise<string>
   private readonly openSession: NonNullable<EmpalmeOptions["openSession"]>
   private readonly probe: (url: string, map: string | null) => Promise<number>
   private readonly vodWanted: boolean
@@ -288,14 +291,15 @@ export class Empalme {
     this.want = options.want ?? null
     const red = options.fetch
     this.red = red
-    this.fetchPlaylist = options.fetchPlaylist ?? ((url) => getText(url, {}, red))
+    this.fetchPlaylist = options.fetchPlaylist ?? ((url, ms) => getText(url, {}, red, ms))
     this.onListOpened = options.onListOpened ?? (() => undefined)
     this.onPrefetchSegment = options.onPrefetchSegment
     this.staggerBackups = options.staggerBackups === true && this.sessions.length > 1
     this.deferVod = options.deferVod === true
     this.openSession =
       options.openSession ??
-      ((channel, playerType, device, want) => openVariant(channel, playerType, device, want, red))
+      ((channel, playerType, device, want) =>
+        openVariant(channel, playerType, device, want, red, this.vodWanted))
     this.probe = options.probe ?? ((url, map) => probeTime(url, map, red))
     this.vodSource = options.vodSource ?? null
     this.vodInjected = options.vodSource != null
@@ -373,9 +377,14 @@ export class Empalme {
         : undefined
     let first: string | undefined
     if (prepared) {
-      const text = await this.fetchPlaylist(prepared.url).catch(() => "")
+      const text = await this.fetchPlaylist(prepared.url, CHECK_PREPARED_MS).catch(() => "")
       if (this.stopped) return
-      if (text.includes("#EXTINF:") && !text.includes("#EXT-X-ENDLIST")) first = text
+      if (
+        text.includes("#EXTINF:") &&
+        !text.includes("#EXT-X-ENDLIST") &&
+        playlistDelayIncrease(prepared, text) <= STALL_MS
+      )
+        first = text
     }
     await this.open(session, first ? prepared : handoff)
     if (!this.stopped) this.loop(session, session.url === prepared?.url ? first : undefined)
@@ -859,6 +868,8 @@ export class Empalme {
     variantGen = this.variantGen,
   ): void {
     if (generation !== this.generation || variantGen !== this.variantGen || this.stopped) return
+    if (session.priority === 0 && session.lastSeq === null && this.primary)
+      playlistDelayIncrease(this.primary, text)
     const parsed = parseMedia(text, true)
     const { liveSequence } = parsed
     const segments =
@@ -920,7 +931,7 @@ export class Empalme {
     const variantGen = this.variantGen
     const vod = new Vod(this.channel, this.want, this.red)
     vod
-      .open()
+      .open(this.broadcastId)
       .then(
         () => {
           if (generation !== this.generation || variantGen !== this.variantGen || this.stopped)

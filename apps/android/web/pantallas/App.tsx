@@ -3,6 +3,7 @@ import {
   type Channel,
   channelToShow,
   lineupOf,
+  PinSaveNotice,
   useAppStatus,
   useAuth,
   useFollowedOrder,
@@ -106,21 +107,28 @@ export const App = () => {
   const { loaded: preferencesLoaded, preferences, update } = usePreferences()
   // Al abrir, lo que se vio la última vez mientras se comprueba la cuenta y llega lo de ahora (useHome).
   const home = useHome(account.auth)
-  const { auth, refresh, resource, signedIn, sketch, unreachable } = home
+  const { auth, refresh: refreshHome, resource, signedIn, sketch, unreachable } = home
+  const data = resource.kind === "ready" ? resource.value : undefined
+  // Tus seguidos, por espectadores o primero los que más ves (watch-time.ts), en Inicio y para las flechas del canal.
+  const [order, setOrder] = useFollowedOrder()
+  const lists = useHomeChannels(data, sketch, order)
+  const { following, pinned, pinsStatus, popular, recents, refreshPins } = lists
+
+  // El gesto de refrescar también vuelve a consultar los fijados si falló Inicio o la cuenta.
+  const refresh = useCallback(
+    async (load = refreshHome) => {
+      await Promise.all([load(), refreshPins()])
+    },
+    [refreshHome, refreshPins],
+  )
   useRefreshWhileVisible(refresh, REFRESH_MS)
   const atHome = route.view === "home"
   useRefreshOnReturnHome(atHome, refresh)
   // Lo que llega de otro dispositivo (la sincronización, D57): «Seguir viendo», al día sin salir de Inicio.
   const synced = useSyncedVersion()
   useEffect(() => {
-    if (synced > 0) void refresh()
-  }, [refresh, synced])
-
-  const data = resource.kind === "ready" ? resource.value : undefined
-  // Tus seguidos, por espectadores o primero los que más ves (watch-time.ts), en Inicio y para las flechas del canal.
-  const [order, setOrder] = useFollowedOrder()
-  const lists = useHomeChannels(data, sketch, order)
-  const { following, popular, recents } = lists
+    if (synced > 0) void refreshHome()
+  }, [refreshHome, synced])
 
   // Como en la extensión, solo abrir un empalme completo si el último canal visto sigue en directo.
   const visible = usePageVisible()
@@ -152,8 +160,8 @@ export const App = () => {
     navigate({ login: next.login, view: "channel" }, true)
   }, [])
 
-  // Lo escrito en la búsqueda sigue al volver de un canal.
-  const [query, setQuery] = useState("")
+  // Lo escrito sigue al volver de un canal, sin volver a pintar Inicio por cada tecla.
+  const lastQuery = useRef("")
 
   // El directorio (D49) sigue montado debajo de lo que se abre desde él, como Inicio: al volver de un canal, la lista de
   // su categoría está donde se dejó, y al volver de una categoría, el directorio también. Se desmonta al salir de él
@@ -195,6 +203,7 @@ export const App = () => {
 
   return (
     <div className="app" {...tap}>
+      <PinSaveNotice />
       <Inicio
         account={auth?.kind === "authenticated" ? auth : undefined}
         following={following}
@@ -202,9 +211,11 @@ export const App = () => {
         onOpen={open}
         onOrder={setOrder}
         onRefresh={refresh}
-        onRetry={home.retry}
-        onRetryAccount={account.reload}
+        onRetry={() => refresh(home.retry)}
+        onRetryAccount={() => refresh(account.reload)}
         order={order}
+        pinned={pinned}
+        pinsStatus={pinsStatus}
         popular={popular}
         recents={recents}
         resource={resource}
@@ -213,7 +224,7 @@ export const App = () => {
         synced={synced}
         unreachable={unreachable}
       />
-      {route.view === "search" ? <Busqueda onOpen={open} onQuery={setQuery} query={query} /> : null}
+      {route.view === "search" ? <Busqueda lastQuery={lastQuery} onOpen={open} /> : null}
       {route.view === "account" ? (
         <Cuenta
           account={account}

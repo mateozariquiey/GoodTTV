@@ -59,7 +59,7 @@ const RENEW_RECENT_MS = 5 * 60_000
 export const useRecentChannel = (details: Channel, watching = false): void => {
   const latest = useRef(details)
   latest.current = details
-  const recentKey = `${details.login}|${details.userId ?? ""}|${details.displayName}`
+  const recentKey = `${details.login}|${details.userId ?? ""}|${details.displayName}|${details.profileImageUrl ?? ""}`
   // biome-ignore lint/correctness/useExhaustiveDependencies: se guarda al cambiar recentKey, con los datos de ese momento.
   useEffect(() => {
     void window.api.recents.add(toRecent(latest.current))

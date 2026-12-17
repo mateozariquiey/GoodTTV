@@ -1,4 +1,6 @@
 import {
+  type PinChange,
+  PinChangeSchema,
   RECENTS_LIMIT,
   type RecentChannel,
   RecentChannelSchema,
@@ -11,10 +13,11 @@ import {
 // los junta todos con el suyo: de cada canal y de cada vídeo, gana la versión más reciente. Juntar es conmutativo e
 // idempotente, así que da igual el orden, las repeticiones o que un relay devuelva una copia vieja: todos acaban con lo
 // mismo. (La foto o el nombre que un reciente hereda de una entrada anterior pueden depender de por dónde llegó cada
-// una; en cuanto dos dispositivos se leen, el orden total los deja iguales.) Sin borrados: hoy no se puede quitar un
-// reciente ni un vídeo a medias.
+// una; en cuanto dos dispositivos se leen, el orden total los deja iguales.)
 
 export type SyncDoc = {
+  // Opcional para conservar el formato y el texto de la versión 1 cuando aún no se ha fijado nada.
+  readonly pins?: readonly PinChange[]
   readonly recents: readonly RecentChannel[]
   readonly vods: readonly VodProgress[]
 }
@@ -98,12 +101,40 @@ export const mergeVods = (lists: readonly (readonly VodProgress[])[]): VodProgre
   return [...byId.values()].sort(order).slice(0, VOD_PROGRESS_LIMIT)
 }
 
+// Una decisión por canal, también si se desfijó. A igual fecha, quitar tiene prioridad.
+export const mergePins = (lists: readonly (readonly PinChange[])[]): PinChange[] => {
+  const byLogin = new Map<string, PinChange>()
+  for (const list of lists) {
+    for (const pin of list) {
+      const known = byLogin.get(pin.login)
+      if (
+        !known ||
+        pin.updatedAt > known.updatedAt ||
+        (pin.updatedAt === known.updatedAt && !pin.pinned)
+      ) {
+        byLogin.set(pin.login, pin)
+      }
+    }
+  }
+  return [...byLogin.values()].sort(
+    (a, b) => b.updatedAt - a.updatedAt || (a.login < b.login ? -1 : 1),
+  )
+}
+
 export const sameList = (a: readonly unknown[], b: readonly unknown[]): boolean =>
   JSON.stringify(a) === JSON.stringify(b)
 
+// Tope de decisiones por dispositivo en el documento cifrado, incluidas las bajas. No recorta lo guardado aquí.
+const SYNC_PIN_LIMIT = 2048
+
 // Lo que se publica, siempre igual para lo mismo.
 export const docText = (doc: SyncDoc): string =>
-  JSON.stringify({ recents: doc.recents.map(recentOf), v: 1, vods: doc.vods.map(vodOf) })
+  JSON.stringify({
+    ...(doc.pins?.length ? { pins: doc.pins.slice(0, SYNC_PIN_LIMIT) } : {}),
+    recents: doc.recents.map(recentOf),
+    v: 1,
+    vods: doc.vods.map(vodOf),
+  })
 
 const https = (url: string): boolean => url.startsWith("https://")
 
@@ -146,5 +177,12 @@ export const parseDoc = (text: string, now: number): SyncDoc | undefined => {
       }),
     ]
   })
-  return { recents, vods }
+  const pins =
+    "pins" in json && Array.isArray(json.pins)
+      ? json.pins.slice(0, SYNC_PIN_LIMIT).flatMap((item: unknown) => {
+          const parsed = PinChangeSchema.safeParse(item)
+          return parsed.success && parsed.data.updatedAt <= limit ? [parsed.data] : []
+        })
+      : []
+  return { ...(pins.length > 0 ? { pins } : {}), recents, vods }
 }

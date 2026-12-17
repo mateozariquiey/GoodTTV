@@ -26,6 +26,8 @@ const homeStorage = fakeDelay === undefined ? pageStorage() : sessionStorage
 // Los fragmentos del directo no se guardan en la caché de red del navegador (D53): cada uno se pide una vez, y
 // guardarlos escribía en el disco todo lo que se ve (unos 3 GB por hora a 1080p60) y echaba de la caché lo de otras webs.
 const PLATFORM: Platform = {
+  // Dar tiempo a que la siguiente vista reclame el directo en este mismo cambio de pantalla.
+  closeStream: (visit, slot) => queueMicrotask(() => directo.cerrarVisita(visit, slot)),
   hls: {
     fetchSetup: (context, init) => new Request(context.url, { ...init, cache: "no-store" }),
     loader: FetchLoader,
@@ -71,7 +73,7 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, respond) => {
   return true
 })
 
-installDirecto({ ...labOptions(location.search), huecos: true })
+const directo = installDirecto({ ...labOptions(location.search), huecos: true })
 if (fakeDelay !== undefined) {
   installFakeTwitch(fakeDelay)
   seedFakeToken(sessionStorage)

@@ -16,6 +16,7 @@ import {
   useIdioma,
   useLiveArchive,
   usePageVisible,
+  usePins,
   useRecentChannel,
   useVisiblePlayback,
 } from "@goodttv/interfaz"
@@ -27,6 +28,7 @@ import {
   CornersInIcon,
   CornersOutIcon,
   HeartIcon,
+  PushPinIcon,
   UserIcon,
 } from "@phosphor-icons/react"
 import { memo, useCallback, useEffect, useRef, useState } from "react"
@@ -458,6 +460,25 @@ const CanalChat = memo(
   },
 )
 
+const FijarCanal = ({ login }: { readonly login: string }) => {
+  const { logins, setPinned } = usePins()
+  const fijado = logins.includes(login)
+  return (
+    <button
+      aria-label={fijado ? t("Desfijar canal") : t("Fijar canal")}
+      aria-pressed={fijado}
+      className="boton-icono fijar"
+      onClick={(event) => {
+        event.stopPropagation()
+        setPinned(login, !fijado)
+      }}
+      type="button"
+    >
+      <PushPinIcon aria-hidden="true" weight={fijado ? "fill" : "regular"} />
+    </button>
+  )
+}
+
 // following: si la cuenta lo sigue (SEG-1; null mientras no se sabe o sin cuenta). Seguir y dejar de seguir, en
 // twitch.tv (D24): el enlace sale de la app (Paginas.kt).
 const Ficha = ({
@@ -493,13 +514,14 @@ const Ficha = ({
         )}
       </p>
     </div>
+    <FijarCanal login={channel.login} />
     {following === null ? null : (
       <a
         className={`seguir${following ? " seguir--si" : ""}`}
         href={`https://www.twitch.tv/${channel.login}`}
       >
         <HeartIcon aria-hidden="true" size={18} weight={following ? "fill" : "regular"} />
-        {following ? t("Siguiendo") : t("Seguir")}
+        <span>{following ? t("Siguiendo") : t("Seguir")}</span>
       </a>
     )}
   </section>
@@ -528,6 +550,7 @@ const FichaEncima = ({ channel }: { readonly channel: Channel }) => (
       </p>
       {channel.title === undefined ? null : <p className="encima__titulo">{channel.title}</p>}
     </div>
+    <FijarCanal login={channel.login} />
   </div>
 )
 

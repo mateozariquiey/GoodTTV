@@ -9,6 +9,7 @@ import {
   tMensaje,
   unfinishedVods,
   useGuestPopular,
+  usePinSection,
   usePreviewVersion,
   useRefreshWhileVisible,
   useVisibleStreamTokens,
@@ -16,6 +17,7 @@ import {
 } from "@goodttv/interfaz"
 import { useCallback, useMemo, useState } from "react"
 import { Avatar } from "./Avatar"
+import { type PinList, Pins } from "./Pins"
 import { RetryButton } from "./RetryButton"
 import { routeHash } from "./routes"
 import { VideoTile } from "./Videos"
@@ -148,7 +150,7 @@ const Recents = ({
           <Avatar name={channel.displayName} url={channel.profileImageUrl} />
           <span className="recent__text">
             <b>{channel.displayName}</b>
-            {pending ? (
+            {pending || (known && channel.live === undefined) ? (
               <span className="recent__state placeholder">&nbsp;</span>
             ) : known ? (
               <span
@@ -177,6 +179,7 @@ export const HomeView = ({
   onOpen,
   onRetry,
   onRetryAccount,
+  pins,
   popular,
   recents,
   resource,
@@ -189,6 +192,7 @@ export const HomeView = ({
   readonly onOpen: Open
   readonly onRetry: () => void
   readonly onRetryAccount: () => Promise<void>
+  readonly pins: PinList
   readonly popular: readonly Channel[]
   readonly recents: readonly Channel[]
   readonly resource: Resource<HomeData>
@@ -210,10 +214,15 @@ export const HomeView = ({
     lastShow = next
     setShow(next)
   }
-  const liveCount =
-    following.length > 0 ? <span className="page__count">{following.length}</span> : null
+  const { hasPins, excluded, listKey } = usePinSection(pins.pinned, pins.pinsStatus)
+  const liveCount = following.length + pins.pinned.length
+  const showFollowed =
+    signedIn && (resource.kind !== "ready" || following.length > 0 || pins.pinned.length === 0)
   const guestShown = !signedIn && resource.kind === "ready" && unreachable === undefined
   const guest = useGuestPopular(guestShown)
+  const popularNow = signedIn
+    ? popular
+    : guest.channels.filter((channel) => !excluded.includes(channel.login))
   // Sin cuenta, «Populares ahora» va al ritmo de los directos con cuenta (que los traen en su carga): se piden otra vez
   // cada 2 min con Inicio a la vista. Al volver a Inicio ya se piden, porque se monta de nuevo.
   const { refresh: refreshPopular } = guest
@@ -227,7 +236,7 @@ export const HomeView = ({
   const listed = resource.kind === "ready" ? resource.updatedAt : undefined
   const loadedAt = signedIn ? listed : guest.updatedAt
   const { version } = usePreviewVersion(true, loadedAt)
-  const page = useVisibleStreamTokens(!inVideos && unreachable === undefined, loadedAt, {
+  const page = useVisibleStreamTokens(!inVideos && unreachable === undefined, listKey(loadedAt), {
     warmConnections: warmStreamConnections,
   })
   // Sin poder comprobar la cuenta no se pide nada a Twitch: lo que se ve, si hay algo, es lo de la última vez.
@@ -243,9 +252,15 @@ export const HomeView = ({
         <RetryButton onRetry={onRetryAccount} />
       </div>
     )
+  const pinnedStreams = (
+    <Pins pins={pins}>
+      <StreamGrid channels={pins.pinned} onOpen={onOpen} poster={false} version={version} />
+    </Pins>
+  )
   if (resource.kind === "error") {
     return (
       <div className="page">
+        {pinnedStreams}
         <div className="notice-block">
           <p>{t("No se pudo cargar Inicio ({error}).", { error: tMensaje(resource.message) })}</p>
           <button className="button" onClick={onRetry} type="button">
@@ -257,7 +272,12 @@ export const HomeView = ({
   }
   // Sin cuenta, o sin saber aún si la hay: ni la bienvenida ni «Seguir viendo» hasta tener lo de verdad.
   if (resource.kind === "loading" && !signedIn) {
-    return <div className="page">{notice ?? <p className="page__note">{t("Cargando…")}</p>}</div>
+    return (
+      <div className="page">
+        {pinnedStreams}
+        {notice ?? <p className="page__note">{t("Cargando…")}</p>}
+      </div>
+    )
   }
   return (
     <div className="page" ref={page}>
@@ -271,7 +291,7 @@ export const HomeView = ({
             type="button"
           >
             {t("En directo")}
-            {liveCount}
+            {liveCount > 0 ? <span className="page__count">{liveCount}</span> : null}
           </button>
           <button
             aria-pressed={inVideos}
@@ -283,11 +303,6 @@ export const HomeView = ({
             <span className="page__count">{vods.length}</span>
           </button>
         </div>
-      ) : signedIn ? (
-        <h2 className="page__section">
-          {t("En directo de tus seguidos")}
-          {liveCount}
-        </h2>
       ) : null}
       {inVideos ? (
         <div className="videos__grid">
@@ -297,7 +312,16 @@ export const HomeView = ({
         </div>
       ) : (
         <>
-          {signedIn ? (
+          {pinnedStreams}
+          {showFollowed && (vods.length === 0 || hasPins) ? (
+            <h2 className="page__section">
+              {t("En directo de tus seguidos")}
+              {following.length > 0 ? (
+                <span className="page__count">{following.length}</span>
+              ) : null}
+            </h2>
+          ) : null}
+          {showFollowed ? (
             resource.kind === "loading" && (sketch?.following ?? 0) > 0 ? (
               <Placeholders count={sketch?.following ?? 0} poster={false} />
             ) : resource.kind === "loading" ? (
@@ -307,7 +331,8 @@ export const HomeView = ({
             ) : (
               <StreamGrid channels={following} onOpen={onOpen} poster={false} version={version} />
             )
-          ) : (
+          ) : null}
+          {!signedIn ? (
             <div className="welcome">
               <h1>{t("Twitch sin anuncios")}</h1>
               <p>
@@ -318,7 +343,7 @@ export const HomeView = ({
                 {t("Vincular cuenta")}
               </a>
             </div>
-          )}
+          ) : null}
           {recents.length === 0 ? null : (
             <>
               <h2 className="page__section">{t("Seguir viendo")}</h2>
@@ -330,11 +355,11 @@ export const HomeView = ({
               />
             </>
           )}
-          {popular.length + guest.channels.length > 0 ? (
+          {popularNow.length > 0 ? (
             <>
               <h2 className="page__section">{t("Populares ahora")}</h2>
               <StreamGrid
-                channels={signedIn ? popular : guest.channels}
+                channels={popularNow}
                 onOpen={onOpen}
                 poster={!signedIn}
                 version={version}

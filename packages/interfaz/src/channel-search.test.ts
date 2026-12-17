@@ -39,13 +39,10 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-type Props = { readonly minLength?: number; readonly text: string }
-let last: { readonly results: ChannelSearch; readonly retry: () => void } | undefined
-const Probe = ({ minLength, text }: Props) => {
-  last = useChannelSearch(
-    text,
-    minLength === undefined ? { delayMs: 150 } : { delayMs: 150, minLength },
-  )
+type Props = { readonly minLength?: number; readonly text: string; readonly remember?: boolean }
+let last: ReturnType<typeof useChannelSearch> | undefined
+const Probe = ({ minLength = 1, text, remember = false }: Props) => {
+  last = useChannelSearch(text, { delayMs: 150, minLength, remember })
   return null
 }
 const draw = (props: Props): void => {
@@ -64,6 +61,65 @@ const wait = async (ms: number): Promise<void> => {
 }
 
 describe("useChannelSearch", () => {
+  it("al volver enseguida muestra la última búsqueda, hasta reintentar o pasar 15 s", async () => {
+    const consulta = { remember: true, text: "ibai" }
+    draw(consulta)
+    await wait(150)
+    act(() => root?.unmount())
+    root = undefined
+    await wait(4000)
+    draw(consulta)
+    expect(results()).toMatchObject({ kind: "ready", text: "ibai" })
+    await wait(150)
+    expect(search).toHaveBeenCalledTimes(1)
+    act(() => last?.retry())
+    await wait(150)
+    expect(search).toHaveBeenCalledTimes(2)
+    draw({ ...consulta, text: "" })
+    await wait(15_000)
+    draw(consulta)
+    expect(results().kind).toBe("loading")
+    await wait(150)
+    expect(search).toHaveBeenCalledTimes(3)
+  })
+
+  it("otra consulta sustituye el resultado y las listas vacías no se reutilizan", async () => {
+    for (const text of ["uno", "dos", "uno"]) {
+      draw({ remember: true, text })
+      expect(results()).toMatchObject({ kind: "loading", text })
+      await wait(150)
+    }
+    search.mockResolvedValueOnce([])
+    draw({ remember: true, text: "nada" })
+    await wait(150)
+    draw({ remember: true, text: "" })
+    draw({ remember: true, text: "nada" })
+    expect(results().kind).toBe("loading")
+    await wait(150)
+    expect(search).toHaveBeenCalledTimes(5)
+  })
+
+  it("al confirmar, pide ya la última búsqueda y una sola vez aunque se repita Enter", async () => {
+    draw({ text: "iba" })
+    await wait(50)
+    draw({ text: "ibai" })
+    last?.flush()
+    last?.flush()
+    expect(search).toHaveBeenCalledExactlyOnceWith({ first: 20, query: "ibai" })
+    await wait(300)
+    last?.flush()
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(results()).toMatchObject({ kind: "ready", text: "ibai" })
+  })
+
+  it("al vaciar la caja no hay nada que adelantar", async () => {
+    draw({ text: "iba" })
+    draw({ text: "" })
+    last?.flush()
+    await wait(300)
+    expect(search).not.toHaveBeenCalled()
+  })
+
   it("sin nada escrito, nada; al escribir, busca tras un momento sin escribir", async () => {
     draw({ text: "" })
     expect(results()).toEqual({ kind: "idle" })
@@ -136,7 +192,7 @@ describe("channelSearchDetail", () => {
   it("los seguidores, abreviados con un decimal, y la categoría", () => {
     // Intl separa la cifra de «mil» con un espacio duro.
     expect(channelSearchDetail(channel({ category: "Just Chatting", followers: 12_345 }))).toBe(
-      "12,3\u00a0mil seguidores · Just Chatting",
+      "12,3\u00a0mil seguidores, Just Chatting",
     )
     expect(channelSearchDetail(channel({ followers: 950 }))).toBe("950 seguidores")
   })

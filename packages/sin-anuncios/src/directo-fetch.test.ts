@@ -7,6 +7,7 @@ const ORIGIN = "chrome-extension://abc"
 const setup = (handle: Directo["handle"]) => {
   const directo: Directo = {
     abrirConexiones: () => undefined,
+    cerrarVisita: vi.fn(),
     handle: vi.fn(handle),
     stop: () => undefined,
   }
@@ -132,6 +133,7 @@ describe("createDirectoFetch", () => {
     const prefetcher = createSegmentPrefetcher(native)
     const directo: Directo = {
       abrirConexiones: () => undefined,
+      cerrarVisita: vi.fn(),
       handle: vi.fn(async () => new Response()),
       stop: () => undefined,
     }

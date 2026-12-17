@@ -102,6 +102,7 @@ export type DirectoRequest = {
 
 export type Directo = {
   readonly abrirConexiones: () => void
+  readonly cerrarVisita: (visit: string, hueco?: number) => void
   readonly handle: (url: URL, request?: DirectoRequest) => Promise<Response>
   readonly stop: () => void
 }
@@ -148,7 +149,7 @@ export const createDirecto = ({
   onPrefetchSegment,
   startAtKeyframe = false,
   simulatedPause = null,
-}: DirectoOptions = {}): Directo & { readonly cerrarVisita: (visit: string) => void } => {
+}: DirectoOptions = {}): Directo => {
   const conexiones = createConexiones(red)
   let active: Active | undefined
   let warm: Active | undefined // precalentado (ver prewarm)
@@ -190,13 +191,14 @@ export const createDirecto = ({
     outgoing = undefined
   }
 
-  // Android avisa al soltar uno de los dos reproductores. Una petición que ya estaba en camino
+  // El reproductor avisa al soltar la visita. Una petición que ya estaba en camino
   // no debe volver a abrirlo, incluso si se canceló antes de que llegara la primera lista.
   const retired: string[] = []
   const cerrarVisita = (visit: string): void => {
     if (!VISIT.test(visit) || retired.includes(visit)) return
     retired.push(visit)
     if (retired.length > 4) retired.shift() // bastan los dos últimos relevos de ida y vuelta
+    if (warm?.visit === visit) stopWarm()
     if (outgoing?.visit === visit) stopOutgoing()
     else if (active?.visit === visit) {
       // Se canceló el cambio. El de antes sigue sonando en la misma visita y con su margen.
@@ -329,11 +331,16 @@ export const createDirecto = ({
     mode: Mode,
     initialQuality: string | null,
     query: URLSearchParams,
+    visit: string | null,
   ): void => {
     const forReturn = query.get("volver") === "1"
+    // En la extensión el DVR toma el relevo antes de destruirse el vídeo. En Android
+    // sigue en manos del mismo reproductor hasta cerrar la esquina o volver al directo.
+    const owner = forReturn ? visit : null
     if (matches(active, login, quality, mode)) {
       active.lastUse = Date.now()
       if (forReturn) active.empalme.standby()
+      if (owner) active.visit = owner
       return
     }
     if (!matches(warm, login, quality, mode)) {
@@ -344,6 +351,7 @@ export const createDirecto = ({
     warm.lastUse = Date.now()
     // Si se abrió un enlace al DVR, no hay empalme activo. Conservar este entre avisos (20 s).
     if (forReturn) warm.forReturn = true
+    if (owner) warm.visit = owner
     if (query.get("pulsado") === "1") warm.empalme.prepareSegment()
   }
 
@@ -559,14 +567,14 @@ export const createDirecto = ({
     const initialQuality = q0 !== null && QUALITY.test(q0) ? q0 : quality
     const mode = modeOf(query.get("modo"))
     const abr = query.get("abr") === "1"
-    if (resource === "precalentar") {
-      prewarm(login, quality, mode, initialQuality, query)
-      return Promise.resolve(reply(204, TEXT))
-    }
     const visit = query.get("visita")
     const validVisit = visit !== null && VISIT.test(visit) ? visit : null
     if (validVisit !== null && retired.includes(validVisit))
       return Promise.resolve(reply(410, TEXT))
+    if (resource === "precalentar") {
+      prewarm(login, quality, mode, initialQuality, query, validVisit)
+      return Promise.resolve(reply(204, TEXT))
+    }
     if (resource === "master.m3u8") {
       const stream = ensure(login, null, mode, validVisit, initialQuality)
       return serveMaster(stream, query, request.signal)

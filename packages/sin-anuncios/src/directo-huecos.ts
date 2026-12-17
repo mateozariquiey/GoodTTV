@@ -43,6 +43,10 @@ export const createDirectoHuecos = (options: DirectoOptions = {}): Directo => {
   return {
     // Solo el principal: abre las conexiones, que son de la página y no de cada directo.
     abrirConexiones: principal.abrirConexiones,
+    cerrarVisita: (visit, hueco = 0) => {
+      const directo = hueco === 0 ? principal : huecos.get(String(hueco))
+      directo?.cerrarVisita(visit)
+    },
     handle,
     stop: () => {
       principal.stop()

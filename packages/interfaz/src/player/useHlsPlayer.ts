@@ -182,7 +182,7 @@ export const useHlsPlayer = (
   const seeker = useRef<((seconds: number, orStart: boolean) => number | null) | null>(null)
   const [rewound, setRewound] = useState(false)
   const [pictureInPicture, setPictureInPicture] = useState(false)
-  const { hls: platformHls } = usePlatform()
+  const { closeStream, hls: platformHls } = usePlatform()
 
   const patch = useCallback((next: Partial<PlayerState>) => {
     setState((current) => ({ ...current, ...next }))
@@ -301,6 +301,7 @@ export const useHlsPlayer = (
     videoRef.current = video
     element.replaceChildren(video)
     let stopWatchingCell: (() => void) | undefined
+    const visitId = crypto.randomUUID().replaceAll("-", "")
     const visit: PlayerVisit = {
       channel,
       destroy: () => {
@@ -312,6 +313,7 @@ export const useHlsPlayer = (
         visit.owner.seeker.current = null
         stopWatchingCell?.()
         hls?.destroy()
+        closeStream?.(visitId, hueco)
         video.pause()
         video.removeAttribute("src")
         video.load()
@@ -383,7 +385,6 @@ export const useHlsPlayer = (
     )
 
     latency.current = null
-    const visitId = crypto.randomUUID().replaceAll("-", "")
     const isAbr = quality === null
     const cell = inCell && isAbr ? video.getBoundingClientRect() : null
     const side =
@@ -796,6 +797,7 @@ export const useHlsPlayer = (
     attempt,
     canGoLive,
     channel,
+    closeStream,
     container,
     enabled,
     hueco,

@@ -196,6 +196,90 @@ describe("EventSubChat", () => {
     expect(events().at(-1)).toEqual({ kind: "status", status: "missing-scope" })
   })
 
+  it("does not make the new channel wait behind the previous channel's emotes or flood", async () => {
+    let release = () => {}
+    const slow = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { chat, events, sockets } = setup({
+      emotes: async (id) => {
+        if (id === "100") await slow
+        return new Map<string, ChatEmote>()
+      },
+    })
+    chat.open("100")
+    await tick()
+    sockets[0]?.send(welcome("session-a"))
+    await tick()
+    for (let i = 0; i < 310; i++) sockets[0]?.send(chatMessage("100", String(i), "old"))
+    await vi.advanceTimersByTimeAsync(1)
+    chat.open("200")
+    await tick()
+    sockets[0]?.send(chatMessage("200", "new", "hola"))
+    sockets[0]?.send(
+      notification("channel.chat.message_delete", {
+        broadcaster_user_id: "200",
+        message_id: "new",
+      }),
+    )
+    await tick()
+    expect(events().filter((event) => event.kind !== "status")).toMatchObject([
+      { kind: "message", message: { id: "new" } },
+      { kind: "delete", messageId: "new" },
+    ])
+    release()
+    await tick()
+    expect(events().filter((event) => event.kind === "message")).toHaveLength(1)
+  })
+
+  it("delivers text and badges if emotes are slow and uses the emotes once available", async () => {
+    let release = () => {}
+    const slow = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { chat, events, sockets } = setup({
+      emotes: async () => {
+        await slow
+        return new Map([["catJAM", catJam]])
+      },
+    })
+    chat.open("100")
+    await tick()
+    sockets[0]?.send(welcome("session-a"))
+    await tick()
+    sockets[0]?.send(chatMessage("100", "before", "catJAM"))
+    await vi.advanceTimersByTimeAsync(700)
+    expect(events().at(-1)).toMatchObject({
+      kind: "message",
+      message: { badges: [{ title: "Moderador" }], id: "before", tokens: [{ kind: "text" }] },
+    })
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    sockets[0]?.send(chatMessage("100", "after", "catJAM"))
+    await tick()
+    expect(events().at(-1)).toMatchObject({
+      kind: "message",
+      message: { id: "after", tokens: [{ emote: catJam, kind: "emote" }] },
+    })
+  })
+
+  it("reuses the channel lookup across messages and refreshes it during longer visits", async () => {
+    const { api, chat, sockets } = setup()
+    chat.open("100")
+    await tick()
+    sockets[0]?.send(welcome("session-a"))
+    await tick()
+    for (let i = 0; i < 100; i++) sockets[0]?.send(chatMessage("100", String(i), "hola"))
+    await tick()
+    expect(api.emotes).toHaveBeenCalledTimes(1)
+    expect(api.badges).toHaveBeenCalledTimes(1)
+    vi.setSystemTime(Date.now() + 61_000)
+    sockets[0]?.send(chatMessage("100", "next", "hola"))
+    await tick()
+    expect(api.emotes).toHaveBeenCalledTimes(2)
+    expect(api.badges).toHaveBeenCalledTimes(2)
+  })
+
   it("reports a missing session without opening a socket", async () => {
     const { chat, events, sockets } = setup({ viewer: vi.fn(async () => undefined) })
     chat.open("100")

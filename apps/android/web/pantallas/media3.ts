@@ -78,7 +78,7 @@ export const useEnPantalla = (
   useLayoutEffect(() => {
     const element = elemento.current
     if (element === null) return undefined
-    const medir = (): void => medirEn(element, avisar)
+    const medir = (): void => avisarCaja(element.getBoundingClientRect(), avisar)
     medir()
     const observer = new ResizeObserver(medir)
     observer.observe(element)
@@ -91,15 +91,15 @@ export const useEnPantalla = (
   }, [avisar, elemento])
 }
 
-const medirEn = (
-  element: HTMLElement,
+const avisarCaja = (
+  caja: DOMRect,
   avisar: (x: number, y: number, ancho: number, alto: number) => void,
+  dy = 0,
 ): void => {
-  const caja = element.getBoundingClientRect()
   const escala = devicePixelRatio
   const x = Math.round(caja.left * escala)
-  const y = Math.round(caja.top * escala)
-  avisar(x, y, Math.round(caja.right * escala) - x, Math.round(caja.bottom * escala) - y)
+  const y = Math.round((caja.top + dy) * escala)
+  avisar(x, y, Math.round(caja.right * escala) - x, Math.round((caja.bottom + dy) * escala) - y)
 }
 
 // El sitio del vídeo.
@@ -134,43 +134,59 @@ export const useDeslizarParaVolver = (
       readonly y: number
       readonly t: number
     } | null = null
-    let bajando = false
     let bajado = 0
     let animacion = 0
+    // Durante el gesto solo hay una traslación. Leer la caja tras cada movimiento
+    // obligaría al navegador a recalcular la posición antes de pintar el fotograma.
+    let origen: DOMRect | null = null
     const colocar = (px: number): void => {
+      if (origen === null) return
       todo.style.transform = px === 0 ? "" : `translateY(${px}px)`
-      medirEn(escenario, avisarZona)
+      avisarCaja(origen, avisarZona, px)
+    }
+    const restablecer = (): void => {
+      cancelAnimationFrame(animacion)
+      gesto = null
+      if (origen === null) return
+      origen = null
+      todo.style.transform = ""
+      // Puede haber cambiado el tamaño de la pantalla.
+      avisarCaja(escenario.getBoundingClientRect(), avisarZona)
     }
     // Sube a su sitio con una animación corta, moviendo también el vídeo en cada fotograma.
     const regresar = (desde: number): void => {
       const inicio = performance.now()
       const paso = (ahora: number): void => {
-        const t = Math.min(1, (ahora - inicio) / REGRESO_MS)
-        colocar(Math.round(desde * (1 - t) ** 2))
-        if (t < 1) animacion = requestAnimationFrame(paso)
+        const t = Math.max(0, (ahora - inicio) / REGRESO_MS)
+        const px = t < 1 ? Math.round(desde * (1 - t) ** 2) : 0
+        if (px === 0) {
+          restablecer()
+          return
+        }
+        colocar(px)
+        animacion = requestAnimationFrame(paso)
       }
       animacion = requestAnimationFrame(paso)
     }
     const empezar = (event: PointerEvent): void => {
       if (event.pointerType !== "touch" || !event.isPrimary) return
       if (event.target instanceof Element && event.target.closest(".barra-tiempo") !== null) return
-      cancelAnimationFrame(animacion)
+      restablecer()
       gesto = { id: event.pointerId, t: event.timeStamp, x: event.clientX, y: event.clientY }
-      bajando = false
       bajado = 0
     }
     const mover = (event: PointerEvent): void => {
       if (gesto === null || event.pointerId !== gesto.id) return
       const dx = event.clientX - gesto.x
       const dy = event.clientY - gesto.y
-      if (!bajando) {
+      if (origen === null) {
         if (Math.hypot(dx, dy) < UMBRAL_PX) return
         // Hacia arriba o de lado no es este gesto.
         if (dy <= 0 || Math.abs(dx) > dy) {
           gesto = null
           return
         }
-        bajando = true
+        origen = escenario.getBoundingClientRect()
       }
       bajado = Math.max(0, dy)
       colocar(bajado)
@@ -178,16 +194,15 @@ export const useDeslizarParaVolver = (
     const soltar = (event: PointerEvent): void => {
       if (gesto === null || event.pointerId !== gesto.id) return
       // Al soltar, hasta donde llegó el dedo, que en un golpe rápido puede ir por delante del último movimiento.
-      if (bajando && event.type === "pointerup") bajado = Math.max(0, event.clientY - gesto.y)
+      if (event.type === "pointerup") bajado = Math.max(0, event.clientY - gesto.y)
       const deprisa = bajado / Math.max(1, event.timeStamp - gesto.t) > VOLVER_DEPRISA
       gesto = null
-      if (!bajando) return
-      bajando = false
+      if (origen === null) return
       if (
         event.type === "pointerup" &&
         (bajado > VOLVER_PX || (deprisa && bajado > 3 * UMBRAL_PX))
       ) {
-        colocar(0)
+        restablecer()
         alVolver.current()
       } else {
         regresar(bajado)
@@ -197,12 +212,14 @@ export const useDeslizarParaVolver = (
     escenario.addEventListener("pointermove", mover)
     escenario.addEventListener("pointerup", soltar)
     escenario.addEventListener("pointercancel", soltar)
+    addEventListener("resize", restablecer)
     return () => {
       cancelAnimationFrame(animacion)
       escenario.removeEventListener("pointerdown", empezar)
       escenario.removeEventListener("pointermove", mover)
       escenario.removeEventListener("pointerup", soltar)
       escenario.removeEventListener("pointercancel", soltar)
+      removeEventListener("resize", restablecer)
       todo.style.transform = ""
     }
   }, [activo, pantalla, zona])

@@ -1,4 +1,4 @@
-import type { RecentChannel, VodProgress } from "@goodttv/contratos"
+import type { PinChange, RecentChannel, VodProgress } from "@goodttv/contratos"
 import { describe, expect, it } from "vitest"
 import { LocalStore, type TextStorage } from "../local-store"
 import { deriveSyncKeys, openText, parseSyncCode } from "./codigo"
@@ -9,11 +9,12 @@ import { syncEvent, tagOf } from "./relays"
 // Dos dispositivos de la misma persona (el navegador y el teléfono), cada uno con lo suyo guardado, y los relays que
 // comparten.
 
-const memory = (): TextStorage => {
+const memory = (storage?: { full: boolean }): TextStorage => {
   let text: string | undefined
   return {
     read: async () => text,
     write: async (next) => {
+      if (storage?.full) throw new DOMException("Sin espacio", "QuotaExceededError")
       text = next
     },
   }
@@ -45,6 +46,9 @@ const world = (names: readonly string[] = ["wss://uno", "wss://dos", "wss://tres
   const device = (allowed?: () => Promise<boolean>, visible: boolean | SyncVisibility = false) => {
     const local = new LocalStore(memory())
     let vods: readonly VodProgress[] = []
+    let pins: readonly PinChange[] = []
+    const storage = { full: false }
+    const settingsStorage = { full: false }
     const sync = new Sync({
       ...(allowed === undefined ? {} : { allowed }),
       ...(visible === false
@@ -56,8 +60,17 @@ const world = (names: readonly string[] = ["wss://uno", "wss://dos", "wss://tres
       now: () => clock.now,
       open: redFalsa(relays),
       relays: names,
-      settings: memory(),
+      settings: memory(settingsStorage),
       stores: {
+        pins: {
+          exclusive: async (run) => run(),
+          read: () => pins,
+          write: (list) => {
+            if (storage.full) return false
+            pins = list
+            return true
+          },
+        },
         recents: (remote) => local.mergeRecents(remote),
         vods: {
           read: () => vods,
@@ -69,7 +82,16 @@ const world = (names: readonly string[] = ["wss://uno", "wss://dos", "wss://tres
     })
     return {
       local,
+      storage,
+      settingsStorage,
       logins: async () => (await local.recents()).map((each) => each.login),
+      pins: () => pins.filter((pin) => pin.pinned).map((pin) => pin.login),
+      setPin: (login: string, pinned: boolean) => {
+        pins = [
+          { login, pinned, updatedAt: clock.now },
+          ...pins.filter((pin) => pin.login !== login),
+        ]
+      },
       setVods: (list: readonly VodProgress[]) => {
         vods = list
       },
@@ -108,6 +130,52 @@ describe("la sincronización entre dos dispositivos", () => {
     await pc.sync.now()
     expect(await pc.logins()).toEqual(["auronplay", "ibai", "rubius"])
     expect(pc.vods()[0]?.at).toBe(2400)
+  })
+
+  it.each([false, true])(
+    "recupera la baja al volver a tener espacio (ajustes llenos: %s)",
+    async (full) => {
+      const { clock, device } = world()
+      const [pc, phone] = [device(), device()]
+      pc.setPin("uno", true)
+      await pc.sync.enable()
+      await phone.sync.join(await codeOf(pc.sync))
+      phone.storage.full = true
+      phone.settingsStorage.full = full
+      clock.now += 1000
+      pc.setPin("uno", false)
+      await pc.sync.now()
+      expect(await phone.sync.now()).toMatchObject({ problem: SYNC_PROBLEMS.pins, syncedAt: START })
+      expect(phone.pins()).toEqual(["uno"])
+      phone.storage.full = false
+      phone.settingsStorage.full = false
+      expect(await phone.sync.now()).toMatchObject({ problem: null, syncedAt: clock.now })
+      expect(phone.pins()).toEqual([])
+    },
+  )
+
+  it("desfijar se conserva al volver otro que aún lo tenía fijado y fijó un canal distinto", async () => {
+    const { clock, device } = world()
+    const [pc, phone] = [device(), device()]
+    pc.setPin("uno", true)
+    await pc.sync.enable()
+    const code = await codeOf(pc.sync)
+    await phone.sync.join(code)
+    expect(phone.pins()).toEqual(["uno"])
+    clock.now += 1000
+    phone.setPin("uno", false)
+    pc.setPin("dos", true)
+    await phone.sync.now()
+    await pc.sync.now()
+    expect(pc.pins()).toEqual(["dos"])
+    const tablet = device()
+    await tablet.sync.join(code)
+    expect(tablet.pins()).toEqual(["dos"])
+    clock.now += 1000
+    tablet.setPin("uno", true)
+    await tablet.sync.now()
+    await phone.sync.now()
+    expect(phone.pins()).toEqual(["uno", "dos"])
   })
 
   it("avisa de lo que trae de otro dispositivo, y no cuando no trae nada", async () => {

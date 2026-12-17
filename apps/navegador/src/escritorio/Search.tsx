@@ -5,6 +5,7 @@ import {
   t,
   typedChannel,
   useChannelSearch,
+  useSearchPreload,
 } from "@goodttv/interfaz"
 import { MagnifyingGlassIcon } from "@phosphor-icons/react"
 import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from "react"
@@ -32,7 +33,7 @@ export const Search = ({
   const text = query.trim()
   // Los canales que encuentra Twitch para lo escrito (useChannelSearch, común con Android y la TV); con otra consulta,
   // el elegido vuelve a ser el primero.
-  const { results } = useChannelSearch(text, { delayMs: SEARCH_DELAY_MS })
+  const { flush, results } = useChannelSearch(text, { delayMs: SEARCH_DELAY_MS, remember: true })
   // biome-ignore lint/correctness/useExhaustiveDependencies: con otra consulta.
   useEffect(() => setActive(0), [text])
   // Enter antes de que llegue la lista: se abre el primero en cuanto llega, si sigue siendo la misma búsqueda.
@@ -47,6 +48,7 @@ export const Search = ({
   const options = exact === undefined ? found.slice(0, MAX_RESULTS) : [exact]
   const open = focused && text !== ""
   const selected = Math.min(active, Math.max(0, options.length - 1))
+  useSearchPreload(open ? options[selected] : undefined)
 
   const choose = (channel: Channel | undefined): void => {
     if (channel === undefined) return
@@ -62,6 +64,7 @@ export const Search = ({
   }, [results])
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.nativeEvent.isComposing) return
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
       const step = event.key === "ArrowDown" ? 1 : -1
@@ -70,8 +73,10 @@ export const Search = ({
       )
     } else if (event.key === "Enter") {
       event.preventDefault()
-      if (results.kind === "loading") pendingEnter.current = text
-      else choose(options[selected])
+      if (results.kind === "loading") {
+        pendingEnter.current = text
+        flush()
+      } else choose(options[selected])
     } else if (event.key === "Escape") {
       // Esc solo cierra la búsqueda: que no salga además del canal.
       event.preventDefault()
@@ -92,7 +97,10 @@ export const Search = ({
           aria-expanded={open}
           aria-label={t("Buscar canal")}
           autoComplete="off"
-          onBlur={() => setFocused(false)}
+          onBlur={() => {
+            pendingEnter.current = null
+            setFocused(false)
+          }}
           onChange={(event) => {
             // Un Enter pendiente era para lo que había escrito: si cambia, ya no vale (aunque vuelva a lo mismo).
             pendingEnter.current = null
@@ -115,6 +123,7 @@ export const Search = ({
             {options.map((channel, index) => (
               <div
                 aria-selected={index === selected}
+                data-live-login={channel.live ? channel.login : undefined}
                 className={`search__option${index === selected ? " search__option--active" : ""}`}
                 id={`${id}-${index}`}
                 key={channel.login}

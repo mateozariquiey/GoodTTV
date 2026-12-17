@@ -175,6 +175,53 @@ describe("calidad automática en el último fragmento de un directo", () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it("distingue un comienzo con pocos bytes de una bajada de caudal sin alargar el plazo total", () => {
+    const frag = fragment()
+    frag.stats.loaded = 225_700
+    buffer.end = frag.start
+    buffer.len = 0.54
+    const start = vi.spyOn(window, "setInterval")
+    controller.load(frag)
+    vi.advanceTimersByTime(900)
+    frag.stats.loaded = 361_120
+    buffer.len = 0.34
+    vi.advanceTimersByTime(1199)
+    expect(start).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    expect(start).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(["se frena", "sigue lento", "se agota el búfer"])(
+    "devuelve el control a hls.js en la segunda comprobación si %s",
+    (reason) => {
+      const frag = fragment()
+      frag.stats.loaded = 171_140
+      buffer.end = frag.start
+      const start = vi.spyOn(window, "setInterval")
+      controller.load(frag)
+      vi.advanceTimersByTime(900)
+      expect(start).toHaveBeenCalledTimes(1)
+      if (reason === "sigue lento") frag.stats.loaded += 60_000
+      if (reason === "se agota el búfer") {
+        frag.stats.loaded += 160_000
+        buffer.len = 0.25
+      }
+      vi.advanceTimersByTime(200)
+      expect(start).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it("una caída a 1,8 Mb/s recupera el control de hls.js en la primera comprobación", () => {
+    const frag = fragment()
+    // Los 134 kB recibidos en la prueba de red lenta aún no se pueden reproducir.
+    frag.stats.loaded = 133_824
+    buffer.end = frag.start
+    const start = vi.spyOn(window, "setInterval")
+    controller.load(frag)
+    vi.advanceTimersByTime(900)
+    expect(start).toHaveBeenCalledTimes(2)
+  })
+
   it("una comprobación tardía en segundo plano no compite con el abandono de hls.js ni alarga el plazo", () => {
     const schedule = globalThis.setTimeout
     // En una pestaña oculta, los 900 ms de espera se convirtieron en más de 1400 ms.
@@ -230,6 +277,20 @@ describe("calidad automática en el último fragmento de un directo", () => {
     controller.finish(edge, 1950)
     expect(sample).not.toHaveBeenCalled()
     controller.finish(old, 1950)
+    expect(sample).toHaveBeenCalledOnce()
+  })
+
+  it("una espera antes del primer byte del directo no reduce por sí sola el caudal estimado", () => {
+    const sample = vi.spyOn(controller.bwEstimator, "sample")
+    const frag = fragment()
+    controller.load(frag)
+    frag.stats.loading.first = frag.stats.loading.start + 245
+    controller.finish(frag, 2340)
+    expect(sample).not.toHaveBeenCalled()
+    const slow = fragment(10)
+    controller.load(slow)
+    slow.stats.loading.first = slow.stats.loading.start + 245
+    controller.finish(slow, 2700)
     expect(sample).toHaveBeenCalledOnce()
   })
 
@@ -317,6 +378,8 @@ describe("fragmentos que Twitch entrega mientras los graba", () => {
   it("cuenta las descargas rápidas y las lentas, y las que dejan el vídeo sin margen", () => {
     expect(pacedByEncoder(180, 2, 2)).toBe(false)
     expect(pacedByEncoder(2540, 2, 2)).toBe(false)
+    expect(pacedByEncoder(2950, 2, 2, 900)).toBe(false)
+    expect(pacedByEncoder(2340, 2, 0.2, 245)).toBe(false)
     expect(pacedByEncoder(1900, 2, 0.2)).toBe(false)
     expect(pacedByEncoder(1900, 0, 1)).toBe(false)
   })

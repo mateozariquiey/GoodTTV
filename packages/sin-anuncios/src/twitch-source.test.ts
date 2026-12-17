@@ -184,6 +184,29 @@ describe("Vod", () => {
     return vod
   }
 
+  it("reutiliza una lista idéntica y recoge correcciones y nuevos trozos en el siguiente sondeo", async () => {
+    const { red } = fakeRed()
+    const vod = new Vod("canal", null, red)
+    await vod.open()
+    const original = "#EXTM3U\n#EXTINF:10,\n0.ts\n#EXTINF:10,\n1.ts\n"
+    const changed = original.replace("0.ts", "2.ts")
+    const next = `${changed}#EXTINF:9,\n3.ts\n`
+    for (const text of [original, original, changed, next])
+      red.mockResolvedValueOnce(new Response(text))
+    await vod.refresh()
+    const first = vod.segments
+    await vod.refresh()
+    expect(vod.segments).toBe(first)
+    await vod.refresh()
+    expect(vod.segments[0]?.url).toBe("https://v.example/2.ts")
+    await vod.refresh()
+    expect(vod.segments.at(-1)).toMatchObject({
+      duration: 9,
+      elapsed: 20,
+      url: "https://v.example/3.ts",
+    })
+  })
+
   it("lee la hora de cada trozo y, al que no la trae, le da la del anterior más su duración", async () => {
     const vod = await vodCon([
       "#EXT-X-PROGRAM-DATE-TIME:2026-10-16T10:00:02.500Z",
@@ -265,6 +288,58 @@ const redDeTokens = ({
   return { abrir, consultas, red, totalMaestras: () => maestras }
 }
 
+it.each(["123", "456", null])(
+  "usa el id de la grabación solo en la emisión confirmada por la maestra (%s)",
+  async (broadcast) => {
+    const queries: string[] = []
+    const red: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).hostname !== "gql.twitch.tv") return maestra()
+      const { query } = JSON.parse(String(init?.body))
+      if (query.includes("videoPlaybackAccessToken")) {
+        queries.push("token-VOD")
+        return Response.json({
+          data: { videoPlaybackAccessToken: { signature: "s", value: "{}" } },
+        })
+      }
+      const live = query.includes("streamPlaybackAccessToken")
+      queries.push(live ? "directo" : "emisión")
+      const stream = {
+        id: "123",
+        archiveVideo: { id: live ? "91" : "92", recordedAt: "2026-10-16T10:00:00Z" },
+      }
+      return Response.json({
+        data: {
+          ...respuestaToken("uno").data,
+          user: query.includes("archiveVideo") ? { stream } : null,
+        },
+      })
+    }
+    await openVariant("uno", principal, "dev", null, red, true)
+    const vod = new Vod("uno", null, red)
+    await vod.open(broadcast)
+    expect(vod.id).toBe(broadcast === "123" ? "91" : "92")
+    expect(queries).toEqual(
+      broadcast === "123" ? ["directo", "token-VOD"] : ["directo", "emisión", "token-VOD"],
+    )
+  },
+)
+
+it("la grabación es opcional, y en solo directo ni se consulta", async () => {
+  const archive: boolean[] = []
+  const red: typeof fetch = async (_, init) => {
+    if (!init?.body) return maestra()
+    const { query, variables } = JSON.parse(String(init.body))
+    const withVod = query.includes("archiveVideo")
+    archive.push(withVod)
+    return Response.json(
+      withVod ? { errors: [{ message: "campo desconocido" }] } : respuestaToken(variables.login),
+    )
+  }
+  await openVariant("uno", principal, "dev", null, red, true)
+  await openVariant("dos", principal, "dev", null, red)
+  expect(archive).toEqual([true, false, false])
+})
+
 describe("preparar directos visibles", () => {
   it("consulta solo las listas, comparte el adelanto entre calidades aunque el ratón pase dos veces", async () => {
     const rutas: string[] = []
@@ -312,23 +387,98 @@ https://v.example/baja.m3u8`,
     expect(consultas).toEqual([["uno"]])
   })
 
-  it("el clic no espera una lista lenta ni recupera su respuesta tardía al volver", async () => {
+  it("la maestra ya vale durante la primera lista y la respuesta tardía no pisa otra apertura", async () => {
     let finish: (response: Response) => void = () => {}
     const pending = new Promise<Response>((resolve) => (finish = resolve))
+    let first = true
     const { red, abrir, totalMaestras } = redDeTokens({
       usher: (url) => {
-        if (url.hostname !== "v.example") return maestra()
-        return pending
+        if (url.hostname === "v.example") return pending
+        if (!first) return maestra()
+        first = false
+        return new Response(
+          "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhttps://v.example/720p.m3u8",
+        )
       },
     })
     const preload = prepareStreams(["uno"], red)
     await vi.waitFor(() => expect(totalMaestras()).toBe(2))
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/720p.m3u8")
     await abrir("uno")
     finish(new Response("#EXTM3U"))
     await preload
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/480p.m3u8")
+    expect(totalMaestras()).toBe(3)
+  })
+
+  it.each([false, true])(
+    "el clic reclama la maestra en curso con plazo desde que salió (tarde: %s)",
+    async (late) => {
+      vi.useFakeTimers()
+      let finish: (response: Response) => void = () => {}
+      let first = true
+      const { red, abrir, totalMaestras } = redDeTokens({
+        usher: () => {
+          if (!first) return maestra()
+          first = false
+          return new Promise((resolve) => (finish = resolve))
+        },
+      })
+      const preload = prepareStreams(["uno"], red)
+      await vi.advanceTimersByTimeAsync(200)
+      const click = abrir("uno")
+      await vi.advanceTimersByTimeAsync(49)
+      expect(totalMaestras()).toBe(1)
+      if (late) await vi.advanceTimersByTimeAsync(1)
+      finish(
+        new Response("#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhttps://v.example/720p.m3u8"),
+      )
+      const source = await click
+      await preload
+      expect(totalMaestras()).toBe(late ? 2 : 1)
+      expect(source.resolution).toBe(late ? "852x480" : "1280x720")
+      expect(preparedVariant("uno", null, red)?.url).toBe(source.url)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
+  it.each([0, 503, 429])(
+    "si falla la maestra que el clic estaba esperando, recupera solo el fallo pasajero (%i)",
+    async (status) => {
+      vi.useFakeTimers()
+      let intentos = 0
+      const { red, abrir, consultas } = redDeTokens({
+        usher: async () => {
+          if (++intentos > 1) return maestra()
+          await new Promise((resolve) => setTimeout(resolve, 120))
+          if (!status) throw new TypeError("sin conexión")
+          return new Response("", { status })
+        },
+      })
+      const preload = prepareStreams(["uno"], red)
+      await vi.advanceTimersByTimeAsync(100)
+      const click = abrir("uno")
+      const resultado =
+        status === 429
+          ? expect(click).rejects.toMatchObject({ status })
+          : expect(click).resolves.toMatchObject({ resolution: "852x480" })
+      await Promise.all([preload, resultado, vi.advanceTimersByTimeAsync(20)])
+      expect(intentos).toBe(status === 429 ? 1 : 2)
+      expect(consultas).toEqual([["uno"]])
+    },
+  )
+
+  it("solo guarda la principal, con su red y como máximo cinco minutos aunque se consulte", async () => {
+    vi.useFakeTimers()
+    const { red, abrir } = redDeTokens()
+    await abrir("uno", "site")
     expect(preparedVariant("uno", null, red)).toBeUndefined()
     await abrir("uno")
-    expect(totalMaestras()).toBe(4)
+    expect(preparedVariant("uno", null, redDeTokens().red)).toBeUndefined()
+    vi.advanceTimersByTime(299_999)
+    expect(preparedVariant("uno", null, red)).toBeDefined()
+    vi.advanceTimersByTime(1)
+    expect(preparedVariant("uno", null, red)).toBeUndefined()
   })
 })
 

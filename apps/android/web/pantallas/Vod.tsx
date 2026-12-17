@@ -93,7 +93,7 @@ export const Vod = ({ at, id, live, preferences }: Props) => {
   const goLive = useCallback(() => {
     if (live !== undefined) navigate({ login: live, view: "channel" }, true)
   }, [live])
-  useLiveReturn(live, latencyMode, prepararVuelta)
+  useLiveReturn(live, latencyMode, { prepare: prepararVuelta })
 
   const horizontal = useHorizontal()
   const [chatHorizontal, setChatHorizontal] = useChatHorizontal()

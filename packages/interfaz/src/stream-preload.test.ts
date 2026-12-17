@@ -7,6 +7,7 @@ import {
   loadVisibleImage,
   useChannelNeighbors,
   useFirstVod,
+  useSearchPreload,
   useVisiblePlayback,
   useVisibleStreamTokens,
 } from "./stream-preload"
@@ -16,6 +17,32 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const main = document.createElement("main")
 let root: Root
 const preload = vi.fn<(logins: readonly string[]) => void>()
+
+it("solo prepara el resultado en directo que queda elegido en una página visible", () => {
+  vi.useFakeTimers()
+  const Search = ({ login, live }: { login: string; live: boolean }) => {
+    useSearchPreload({ displayName: login, live, login }, preload)
+    return null
+  }
+  const choose = (login: string, live = true) => {
+    act(() => root.render(createElement(Search, { live, login })))
+  }
+  choose("primero")
+  vi.advanceTimersByTime(270)
+  choose("otro")
+  vi.advanceTimersByTime(300)
+  expect(preload).toHaveBeenCalledExactlyOnceWith(["otro"])
+  choose("apagado", false)
+  vi.advanceTimersByTime(500)
+  choose("oculto")
+  visibility("hidden")
+  vi.advanceTimersByTime(500)
+  visibility("visible")
+  act(() => root.render(null))
+  vi.advanceTimersByTime(500)
+  expect(preload).toHaveBeenCalledTimes(1)
+})
+
 const visibility = (state: DocumentVisibilityState) => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue(state)
   act(() => document.dispatchEvent(new Event("visibilitychange")))

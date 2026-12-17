@@ -1,6 +1,7 @@
 import {
   categoryStreams,
   channelByLogin,
+  liveChannels,
   popularStreams,
   searchChannels,
   topCategories,
@@ -25,6 +26,7 @@ export const guestChannels = {
   byLogin: (login: string) => channelByLogin(login),
   categories: () => topCategories(),
   category: (slug: string) => categoryStreams(slug),
+  live: (logins: readonly string[]) => liveChannels(logins),
   popular: (language: string) => popularStreams({ language }),
   search: (query: string, first: number) => searchChannels(query, { first }),
 }

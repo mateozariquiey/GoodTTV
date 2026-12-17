@@ -155,13 +155,19 @@ export class TwitchService {
     return z.object({ data: z.array(z.unknown()) }).parse(payload).data.length > 0
   }
 
-  public async followed(input: ListInput): Promise<readonly StreamCard[]> {
+  public async followed(
+    input: ListInput,
+    onStreams?: (streams: readonly StreamCard[]) => void,
+  ): Promise<readonly StreamCard[]> {
     const parsed = ListInputSchema.parse(input)
-    return this.#page((identity) => ({
-      method: "get",
-      path: "streams/followed",
-      search: { ...parsed, user_id: identity.user_id },
-    }))
+    return this.#page(
+      (identity) => ({
+        method: "get",
+        path: "streams/followed",
+        search: { ...parsed, user_id: identity.user_id },
+      }),
+      onStreams,
+    )
   }
 
   // Live streams among the given channels, for the Recent shelf.
@@ -325,9 +331,12 @@ export class TwitchService {
     return entry
   }
 
-  // Con las fotos que ya se tienen (profile-pictures.ts); a Twitch solo se piden las que faltan, y esas se esperan: si no,
-  // saldrían las iniciales hasta el siguiente refresco. Pasa la primera vez que sale un canal.
-  async #page(request: AccountRequest): Promise<readonly StreamCard[]> {
+  // Solo se piden las fotos que faltan. Mientras llegan, Inicio puede enseñar las que ya tiene
+  // y las iniciales de los canales nuevos. La respuesta final trae todas las fotos disponibles.
+  async #page(
+    request: AccountRequest,
+    onStreams?: (streams: readonly StreamCard[]) => void,
+  ): Promise<readonly StreamCard[]> {
     const session = this.#session
     const streams = parseStreamsResponse(await this.#helix(request))
     const userIds = new Set(streams.map((stream) => stream.userId))
@@ -335,6 +344,7 @@ export class TwitchService {
     const withKnown = mergeStreamProfiles(streams, known)
     const missing = [...userIds].filter((userId) => !known.has(userId))
     if (missing.length === 0) return withKnown
+    if (session === this.#session) onStreams?.(withKnown)
     const userSearch = new URLSearchParams()
     for (const userId of missing) userSearch.append("id", userId)
     return enrichStreamProfiles(withKnown, async () => {

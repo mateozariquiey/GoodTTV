@@ -53,15 +53,16 @@ export type PageApiOptions = {
   // twitch.tv y sin cuenta.
   readonly channels: ChannelSource
   // La sincronización con los otros dispositivos de la persona (D57): dónde se guarda su código (común a las pestañas de
-  // la extensión) y por dónde va cada VOD, que guarda la interfaz (vodProgressStore, de @goodttv/interfaz). Los
-  // recientes los pone LocalStore.
+  // la extensión) y los fijados y VOD que guarda la interfaz. Los recientes los pone LocalStore.
   readonly sync?: Pick<SyncOptions, "allowed" | "settings"> & {
+    readonly pins: SyncStores["pins"]
     readonly vods: SyncStores["vods"]
   }
 }
 
 // Los canales, de @goodttv/sin-anuncios (canales.ts).
 export type ChannelSource = {
+  readonly live: (logins: readonly string[]) => Promise<readonly PopularStream[]>
   readonly byLogin: (login: string) => Promise<ChannelResult | null>
   readonly search: (query: string, first: number) => Promise<readonly ChannelResult[]>
   readonly popular: (language: string) => Promise<readonly PopularStream[]>
@@ -200,7 +201,11 @@ export const createPageApi = ({
       ? undefined
       : new Sync({
           ...syncOptions,
-          stores: { recents: (remote) => local.mergeRecents(remote), vods: syncOptions.vods },
+          stores: {
+            pins: syncOptions.pins,
+            recents: (remote) => local.mergeRecents(remote),
+            vods: syncOptions.vods,
+          },
         })
   sync?.start()
 
@@ -218,7 +223,8 @@ export const createPageApi = ({
       snapshot: () => twitch.authSnapshot(),
     },
     catalog: {
-      followed: (input) => twitch.followed(input),
+      live: async (logins) => (await channels.live(logins)).map(toPopularCard),
+      followed: (input, onStreams) => twitch.followed(input, onStreams),
       search: guest.search,
       streamsByLogin: (logins) => twitch.streamsByLogin(logins),
       follows: (broadcasterId) => twitch.follows(broadcasterId),

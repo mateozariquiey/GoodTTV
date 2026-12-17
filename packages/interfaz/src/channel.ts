@@ -40,11 +40,15 @@ export const fromSearch = (card: ChannelCard): Channel => ({
   ...(card.viewerCount === undefined ? {} : { viewerCount: card.viewerCount }),
 })
 
-export const fromRecent = (recent: RecentChannel, stream: StreamCard | undefined): Channel =>
+export const fromRecent = (
+  recent: RecentChannel,
+  stream: StreamCard | undefined,
+  checking = false,
+): Channel =>
   stream === undefined
     ? {
         displayName: recent.displayName,
-        live: false,
+        ...(checking ? {} : { live: false }),
         login: recent.login,
         ...(recent.profileImageUrl === undefined
           ? {}

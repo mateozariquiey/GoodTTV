@@ -86,7 +86,10 @@ const { FakeHls, players } = vi.hoisted(() => {
       for (const handler of [...(this.handlers.get(event) ?? [])]) handler(event, data)
     }
     attachMedia(): void {}
-    loadSource(): void {}
+    source = ""
+    loadSource(url: string): void {
+      this.source = url
+    }
     destroy(): void {
       this.calls.push("destroy")
     }
@@ -189,6 +192,16 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.useRealTimers()
+})
+
+it("al soltar hls.js retira la misma visita del motor de la página", async () => {
+  const closeStream = vi.fn()
+  const { player } = await open({ closeStream, hls: {} })
+  expect(closeStream).not.toHaveBeenCalled()
+  const id = new URL(player.source, "https://ejemplo.test").searchParams.get("visita")
+  expect(id).toMatch(/^[a-z0-9]{32}$/)
+  act(() => root?.render(null))
+  expect(closeStream).toHaveBeenCalledExactlyOnceWith(id, 0)
 })
 
 describe("error fatal de medios", () => {

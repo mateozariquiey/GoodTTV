@@ -214,6 +214,9 @@ node apps/navegador/test/humo/rendimiento.mjs --canales canal1 --detalle   # una
   - `--canales auto:N`: los N directos con más espectadores.
   - `--navegador chrome|firefox`: Firefox, o Zen con `HUMO_FIREFOX`.
   - `--modo`: como en Ajustes.
+  - `--calidad 1920x1080@60` pide una calidad fija para comparar dos versiones cuando el automático
+    acaba a distinta resolución. Comprueba también el `alto` de las muestras, porque el canal puede
+    no ofrecer esa calidad.
   - `--precalentar MS`: precalienta el canal MS ms antes de abrirlo, como al parar el ratón encima.
   - `--chat N`: un chat sintético de N mensajes por segundo, con una cuenta ficticia
     (`?chatsintetico=N`).

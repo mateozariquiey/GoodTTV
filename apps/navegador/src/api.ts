@@ -1,5 +1,5 @@
 import type { AppApi } from "@goodttv/contratos"
-import { vodProgressStore } from "@goodttv/interfaz"
+import { pinStore, vodProgressStore } from "@goodttv/interfaz"
 import {
   createPageApi,
   type PageApiOptions,
@@ -114,9 +114,10 @@ export const createExtensionApi = (
     // También escribe en el chat (CHAT-1, D24).
     scopes: TWITCH_CHAT_SCOPES,
     setWatching: createWakeLock().setWatching,
-    // «Seguir viendo», con los otros dispositivos de la persona (D57).
+    // «Seguir viendo» y los fijados, con los otros dispositivos de la persona (D57).
     sync: {
       ...(FIREFOX ? { allowed: syncAllowed } : {}),
+      pins: pinStore(),
       settings: storageText(chrome.storage.local, SYNC_KEY),
       vods: vodProgressStore(),
     },

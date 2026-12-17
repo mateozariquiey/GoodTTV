@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { useHlsPlayer, useLiveReturn, useOpeningPrewarm } from "@goodttv/interfaz"
+import { PlatformContext, useHlsPlayer, useLiveReturn, useOpeningPrewarm } from "@goodttv/interfaz"
 import { act, createElement, useRef } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -80,6 +80,28 @@ it("mantiene la vuelta al directo solo mientras se ve el DVR y reanuda al volver
   expect(prewarmed()).toEqual([request, request])
   show("visible")
   expect(prewarmed()).toEqual([request, request, request])
+})
+
+it("al retroceder un canal de la cuadrícula, prepara y suelta la vuelta en su mismo hueco", () => {
+  const closeStream = vi.fn()
+  const Rewind = () => {
+    useLiveReturn("canal", "adaptativo", { hueco: 2 })
+    return null
+  }
+  render(
+    createElement(
+      PlatformContext.Provider,
+      { value: { closeStream, hls: {} } },
+      createElement(Rewind),
+    ),
+  )
+  const query = new URL(prewarmed()[0] ?? "", "https://prueba.test").searchParams
+  expect(query.get("hueco")).toBe("2")
+  expect(query.get("visita")).toBeTruthy()
+  wait(20_000)
+  expect(prewarmed()[1]).toBe(prewarmed()[0])
+  act(() => root?.render(null))
+  expect(closeStream).toHaveBeenCalledWith(query.get("visita"), 2)
 })
 
 describe("precalentar con el ratón", () => {

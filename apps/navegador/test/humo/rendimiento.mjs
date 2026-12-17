@@ -5,7 +5,7 @@
 // Uso, desde la raíz y con la extensión compilada:
 //   node apps/navegador/test/humo/rendimiento.mjs --canales a,b,c [--rondas 2] [--segundos 60] [--modo adaptativo]
 //     [--wayland goodttv-lab] [--etiqueta base] [--detalle] [--extension otra/dist] [--precalentar 500]
-//     [--navegador chrome|firefox] [--chat 30 | --chatreal]
+//     [--navegador chrome|firefox] [--calidad 1920x1080@60] [--chat 30 | --chatreal]
 // --canales auto:N toma los N directos con más espectadores. --wayland usa el compositor del laboratorio (GPU real y
 // decodificación por hardware, herramientas/laboratorio/weston.sh); sin él, sin ventana y por software. Los fotogramas
 // perdidos solo valen en un compositor a 60 Hz de verdad: en mini-agentes, --wayland wayland-0 (docs/desarrollo.md).
@@ -19,6 +19,7 @@ import { launchFirefox } from "./firefox.mjs"
 
 const { values: options } = parseArgs({
   options: {
+    calidad: { type: "string" },
     canales: { type: "string" },
     chat: { default: "0", type: "string" },
     chatreal: { default: false, type: "boolean" },
@@ -34,6 +35,8 @@ const { values: options } = parseArgs({
   },
 })
 if (!options.canales) throw new Error("falta --canales canal1,canal2 o --canales auto:N")
+if (options.calidad !== undefined && !/^\d+x\d+@\d+$/.test(options.calidad))
+  throw new Error("Revisa --calidad (por ejemplo 1920x1080@60)")
 // --extension: otra compilación (por ejemplo, la de otra rama) para compararlas.
 const extension = resolve(options.extension ?? resolve(import.meta.dirname, "../../dist"))
 const out = (event) => console.log(JSON.stringify({ etiqueta: options.etiqueta, ...event }))
@@ -70,9 +73,11 @@ const TICKS_PER_S = 100
 // Abre el canal desde Inicio, como un clic, y espera el primer fotograma y que el vídeo avance. Tiempos en ms desde
 // que cambia la dirección; los del reproductor (lista, fragmentos) salen de window.marcasPrueba.
 // Con --precalentar MS, antes se precalienta el canal, como al parar el ratón encima MS ms antes de pulsar.
+const prewarm = new URLSearchParams({ modo: options.modo })
+if (options.calidad) prewarm.set("q", options.calidad)
 const OPEN = (login) => `(async () => {
   if (${Number(options.precalentar)} > 0) {
-    void fetch("/stream/${login}/precalentar?modo=${options.modo}")
+    void fetch("/stream/${login}/precalentar?${prewarm}")
     await new Promise((r) => setTimeout(r, ${Number(options.precalentar)}))
   }
   const t0 = performance.now()
@@ -260,7 +265,12 @@ const watch = async (browser, seconds) => {
 const channels = options.canales.startsWith("auto:")
   ? await topChannels(Number(options.canales.slice(5)))
   : options.canales.split(",")
-out({ canales: channels, modo: options.modo, wayland: options.wayland ?? null })
+out({
+  calidad: options.calidad,
+  canales: channels,
+  modo: options.modo,
+  wayland: options.wayland ?? null,
+})
 
 // Si los navegadores no están donde se esperan: HUMO_CHROME (Chrome for Testing) y HUMO_FIREFOX (también Zen).
 const browser = await (options.navegador === "firefox" ? launchFirefox : launchChrome)({
@@ -274,6 +284,11 @@ try {
   await browser.cdp?.("Performance.enable")
   await browser.open("goodttv.html")
   await sleep(1000)
+  // La extensión recuerda la calidad en memoria. Fijarla antes de volver a abrir la página.
+  if (options.calidad)
+    await browser.evaluate(
+      `localStorage.setItem("calidad-directo", ${JSON.stringify(options.calidad)})`,
+    )
   const data = {
     preferences: { chatScale: "normal", chatVisible: true, latencyMode: options.modo },
     recents: [],

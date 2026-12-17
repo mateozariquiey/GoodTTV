@@ -132,6 +132,17 @@ describe("los datos del canal abierto por su nombre", () => {
     expect(streamsByLogin).not.toHaveBeenCalled()
   })
 
+  it("actualiza el reciente al recibir solo la foto, sin volver a consultar el canal", async () => {
+    const opened = { displayName: "Ibai", login: "ibai", userId: "83232866" }
+    await render(opened)
+    await render({ ...opened, profileImageUrl: card.thumbnailUrl })
+    expect(add).toHaveBeenLastCalledWith(
+      expect.objectContaining({ profileImageUrl: card.thumbnailUrl }),
+    )
+    expect(channelOf).not.toHaveBeenCalled()
+    expect(streamsByLogin).not.toHaveBeenCalled()
+  })
+
   it("un reciente con el login por nombre se corrige, sin perder lo que ya se sabía", async () => {
     channelOf.mockResolvedValue({ ...card, thumbnailUrl: "https://static-cdn.jtvnw.net/otra.png" })
     streamsByLogin.mockResolvedValue([])

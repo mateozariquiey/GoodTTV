@@ -1,4 +1,10 @@
-import type { RecentChannel, SyncJoinResult, SyncStatus, VodProgress } from "@goodttv/contratos"
+import type {
+  PinChange,
+  RecentChannel,
+  SyncJoinResult,
+  SyncStatus,
+  VodProgress,
+} from "@goodttv/contratos"
 import { bytesToHex } from "@noble/hashes/utils.js"
 import { z } from "zod"
 import type { TextStorage } from "../local-store"
@@ -11,7 +17,7 @@ import {
   type SyncKeys,
   sealText,
 } from "./codigo"
-import { docText, mergeVods, parseDoc, type SyncDoc, sameList } from "./documento"
+import { docText, mergePins, mergeVods, parseDoc, type SyncDoc, sameList } from "./documento"
 import {
   browserSocket,
   connectRelay,
@@ -25,8 +31,8 @@ import {
   tagOf,
 } from "./relays"
 
-// La sincronización entre los dispositivos de una persona (D57): «Seguir viendo» (los canales recientes y por dónde va
-// cada VOD) en la extensión y en Android, sin servidor propio. Va cifrado de extremo a extremo por relays públicos de
+// La sincronización entre los dispositivos de una persona (D57): los canales fijados y «Seguir viendo»
+// en la extensión y en Android, sin servidor propio. Va cifrado de extremo a extremo por relays públicos de
 // Nostr (relays.ts), entre los dispositivos que comparten un código (codigo.ts).
 //
 // Funciona por rondas: se pregunta a los relays, lo de los demás dispositivos se junta con lo de este (documento.ts), y
@@ -48,6 +54,12 @@ export const SYNC_RELAYS: readonly string[] = [
 // Lo guardado en este dispositivo que se sincroniza. Lo de otros dispositivos entra con la misma operación de leer,
 // juntar y escribir que usan las pantallas, para no pisar lo que cambie mientras la ronda habla con los relays.
 export type SyncStores = {
+  // El mismo bloqueo entre pestañas que al fijar o desfijar desde la ficha del canal.
+  readonly pins: {
+    readonly exclusive: <T>(run: () => T) => Promise<T>
+    readonly read: () => readonly PinChange[]
+    readonly write: (list: readonly PinChange[]) => boolean
+  }
   // Junta estos recientes con los de aquí y devuelve los que quedan (LocalStore.mergeRecents).
   readonly recents: (remote: readonly RecentChannel[]) => Promise<{
     readonly changed: boolean
@@ -100,6 +112,7 @@ type Settings = z.infer<typeof SettingsSchema>
 
 export const SYNC_PROBLEMS = {
   denied: "Falta el permiso del navegador para sincronizar. Pulsa «Sincronizar ahora» para darlo.",
+  pins: "No se pudieron guardar los canales fijados en este dispositivo.",
   rejected: "Ningún relay ha aceptado lo de este dispositivo. Se volverá a intentar sola.",
   unreachable: "No se pudo conectar con ningún relay. Se volverá a intentar sola.",
 } as const
@@ -188,6 +201,7 @@ export class Sync {
   #keys: { readonly code: string; readonly keys: SyncKeys } | undefined
   #operations: Promise<unknown> = Promise.resolve()
   #timer: { readonly at: number; readonly id: ReturnType<typeof setTimeout> } | undefined
+  #pinFailureDevice: string | undefined
   #lastRoundAt = 0
   #started = false
 
@@ -388,9 +402,29 @@ export class Sync {
       const vods = mergeVods([localVods, ...remote.map((doc) => doc.vods)])
       const vodsChanged = !sameList(localVods, vods)
       if (vodsChanged) this.#stores.vods.write(vods)
+      const store = this.#stores.pins
+      const pins = await store.exclusive(() => {
+        const local = store.read()
+        const merged = mergePins([local, ...remote.map((doc) => doc.pins ?? [])])
+        if (!sameList(local, merged) && !store.write(merged)) return undefined
+        return merged
+      })
+      // Los fijados avisan directamente al escribir, sin volver a cargar recientes y vídeos.
       const changed = recents.changed || vodsChanged
 
-      const text = docText({ recents: recents.recents, vods })
+      if (pins === undefined) {
+        await this.#finish(
+          {
+            ...settings,
+            dataAt: changed ? this.#now() : settings.dataAt,
+            problem: SYNC_PROBLEMS.pins,
+          },
+          changed,
+        )
+        this.#retryLater()
+        return
+      }
+      const text = docText({ pins, recents: recents.recents, vods })
       const nowS = Math.floor(this.#now() / 1000)
       let { device } = settings
       // Lo último que este dispositivo tiene publicado, en cualquier relay.
@@ -510,7 +544,15 @@ export class Sync {
   async #finish(next: Settings, changed = false): Promise<boolean> {
     const current = await this.#load()
     if (current?.code !== next.code) return false
-    await this.#save(next)
+    try {
+      await this.#save(next)
+      this.#pinFailureDevice = undefined
+    } catch (error) {
+      // En Android los ajustes comparten espacio con los fijados. Si ni siquiera cabe el aviso,
+      // Ajustes lo muestra de memoria hasta que se pueda guardar la siguiente ronda.
+      if (next.problem !== SYNC_PROBLEMS.pins) throw error
+      this.#pinFailureDevice = next.device
+    }
     if (changed) this.#emit("datos")
     this.#emit("estado")
     return true
@@ -660,9 +702,10 @@ export class Sync {
     try {
       const parsed = SettingsSchema.safeParse(JSON.parse(text))
       // Sin un código de verdad (lo guardado, dañado), como sin activar.
-      return parsed.success && parseSyncCode(parsed.data.code) !== undefined
-        ? parsed.data
-        : undefined
+      if (!parsed.success || parseSyncCode(parsed.data.code) === undefined) return undefined
+      return parsed.data.device === this.#pinFailureDevice
+        ? { ...parsed.data, problem: SYNC_PROBLEMS.pins }
+        : parsed.data
     } catch {
       return undefined
     }

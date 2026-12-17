@@ -18,7 +18,7 @@ type Puente = {
 const puente = (globalThis as { GoodTTVMotor?: Puente }).GoodTTVMotor
 if (puente === undefined) throw new TypeError("Falta el puente con la app (GoodTTVMotor)")
 
-// La app puede cancelar una petición o retirar la visita entera al terminar un relevo.
+// La app puede cancelar una petición o retirar la visita entera al cerrar o terminar un relevo.
 type Pedido =
   | { readonly id: number; readonly ruta: string; readonly rango: string | null }
   | { readonly id: number; readonly cancelar: true }

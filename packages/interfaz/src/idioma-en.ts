@@ -390,9 +390,15 @@ export const EN = {
     "Read only · in step with the picture (−{delay} s)",
   "Solo lectura": "Read only",
   // La sincronización entre dispositivos (D57).
+  "No se pudieron guardar los canales fijados en este dispositivo.":
+    "Couldn’t save pinned channels on this device.",
+  Fijados: "Pinned",
+  "{n} en directo": "{n} live",
+  "Fijar canal": "Pin channel",
+  "Desfijar canal": "Unpin channel",
   Sincronización: "Sync",
-  "Sigue en otro dispositivo con GoodTTV lo que ves en este: «Seguir viendo» y por dónde va cada vídeo.":
-    "Pick up on another device with GoodTTV what you watch on this one: “Continue watching” and where you left each video.",
+  "Sincroniza tus canales fijados, «Seguir viendo» y por dónde va cada vídeo entre tus dispositivos con GoodTTV.":
+    "Sync your pinned channels, “Continue watching” and video progress across your devices with GoodTTV.",
   "Va cifrado de extremo a extremo por relays públicos de Nostr: GoodTTV no tiene servidores. Los relays no pueden leer qué ves, pero sí ven la dirección IP de cada dispositivo y cuándo sincroniza. Al dejar de sincronizar se pide a los relays que borren lo de este dispositivo, y lo guardado aquí se queda.":
     "It is end-to-end encrypted and goes through public Nostr relays: GoodTTV has no servers. The relays can't read what you watch, but they do see each device's IP address and when it syncs. Turning sync off asks the relays to delete this device's data, and what is saved here stays.",
   "Escríbelo en GoodTTV en el otro dispositivo, en «Ya está activada en otro». Quien tenga el código puede leer lo sincronizado: si lo ha visto alguien más, deja de sincronizar en todos tus dispositivos y actívala otra vez, con un código nuevo.":

@@ -5,10 +5,12 @@ import {
   t,
   typedChannel,
   useChannelSearch,
+  useSearchPreload,
 } from "@goodttv/interfaz"
 import { ArrowRightIcon, XIcon } from "@phosphor-icons/react"
-import { useEffect, useRef } from "react"
+import { type RefObject, useEffect, useRef, useState } from "react"
 import { Avatar, Barra } from "./comun"
+import { precargarCanales } from "./Inicio"
 
 // La búsqueda, a pantalla completa con el teclado, como la de la extensión (Search.tsx): al escribir, los canales en el
 // orden de relevancia de twitch.tv (sin cuenta, y con las erratas corregidas), con su foto, sus seguidores y si están en
@@ -19,20 +21,24 @@ const MAX_RESULTS = 12
 const SEARCH_DELAY_MS = 150
 
 export const Busqueda = ({
+  lastQuery,
   onOpen,
-  onQuery,
-  query,
 }: {
+  readonly lastQuery: RefObject<string>
   readonly onOpen: (channel: Channel) => void
-  readonly onQuery: (query: string) => void
-  readonly query: string
 }) => {
   const input = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState(() => lastQuery.current)
   const text = query.trim()
   // Cada consulta, sin los resultados de la anterior (useChannelSearch, común con la extensión y la TV).
-  const { results } = useChannelSearch(text, { delayMs: SEARCH_DELAY_MS })
+  const { flush, results } = useChannelSearch(text, { delayMs: SEARCH_DELAY_MS, remember: true })
   // «Ir» antes de que llegue la lista: se abre el primero en cuanto llega, si sigue siendo la misma búsqueda.
   const pendingGo = useRef<string | null>(null)
+  const onQuery = (value: string) => {
+    pendingGo.current = null
+    lastQuery.current = value
+    setQuery(value)
+  }
 
   // Sin nada escrito, el teclado sale solo; al volver de un canal con resultados, se ven sin taparlos.
   useEffect(() => {
@@ -46,6 +52,7 @@ export const Busqueda = ({
       ? typedChannel(text)
       : undefined
   const options = exact === undefined ? found : [exact]
+  useSearchPreload(options[0], precargarCanales)
   const open = (channel: Channel | undefined): void => {
     if (channel === undefined) return
     pendingGo.current = null
@@ -64,8 +71,10 @@ export const Busqueda = ({
           className="buscador"
           onSubmit={(event) => {
             event.preventDefault()
-            if (results.kind === "loading") pendingGo.current = text
-            else open(options[0])
+            if (results.kind === "loading") {
+              pendingGo.current = text
+              flush()
+            } else open(options[0])
           }}
         >
           <input
@@ -73,11 +82,7 @@ export const Busqueda = ({
             autoCapitalize="none"
             autoComplete="off"
             enterKeyHint="go"
-            onChange={(event) => {
-              // Un «Ir» pendiente era para lo que había escrito: si cambia, ya no vale (aunque vuelva a lo mismo).
-              pendingGo.current = null
-              onQuery(event.currentTarget.value)
-            }}
+            onChange={(event) => onQuery(event.currentTarget.value)}
             placeholder={t("Buscar un canal")}
             ref={input}
             spellCheck={false}
@@ -102,7 +107,12 @@ export const Busqueda = ({
       <ul className="resultados">
         {options.map((channel) => (
           <li key={channel.login}>
-            <button className="resultado" onClick={() => open(channel)} type="button">
+            <button
+              className="resultado"
+              data-live-login={channel.live ? channel.login : undefined}
+              onClick={() => open(channel)}
+              type="button"
+            >
               {channel === exact ? (
                 <>
                   <span className="resultado__icono">

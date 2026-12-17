@@ -13,6 +13,7 @@ import {
   useHomeChannels,
   useRefreshOnReturnHome,
 } from "./home-channels"
+import { pinStore } from "./pins"
 import type { FollowedOrder } from "./watch-time"
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -44,6 +45,8 @@ afterEach(() => {
   act(() => root?.unmount())
   root = undefined
   document.body.replaceChildren()
+  localStorage.clear()
+  vi.unstubAllGlobals()
 })
 
 // Pinta un componente que usa el hook y devuelve lo último que dio.
@@ -82,6 +85,23 @@ describe("useHomeChannels", () => {
   }
   const use = ({ data, order, sketch }: Props) => useHomeChannels(data, sketch, order)
 
+  it("mientras llegan los recientes conserva el orden y solo confirma los que se sabe que emiten", () => {
+    const { last, rerender } = render(use, {
+      data: { ...data, checkingRecents: true },
+      order: "espectadores",
+      sketch: undefined,
+    })
+    const first = last()
+    expect(first.recents.map((each) => [each.login, each.live])).toEqual([
+      ["poco", true],
+      ["apagado", undefined],
+    ])
+    rerender({ data, order: "espectadores", sketch: undefined })
+    expect(last().recents[1]?.live).toBe(false)
+    expect(last().following).toBe(first.following)
+    expect(last().popular).toBe(first.popular)
+  })
+
   it("da los seguidos en el orden elegido, los populares y los recientes, con si emiten", () => {
     const { last } = render(use, { data, order: "espectadores", sketch: undefined })
     expect(last().following.map((each) => each.login)).toEqual(["mucho", "poco"])
@@ -97,9 +117,47 @@ describe("useHomeChannels", () => {
     const { last } = render(use, { data: undefined, order: "espectadores", sketch })
     expect(last()).toEqual({
       following: [],
+      pinned: [],
+      pinsStatus: "ready",
+      refreshPins: expect.any(Function),
       popular: [],
       recents: [{ displayName: "POCO", live: false, login: "poco" }],
     })
+  })
+
+  it("fijados primero, sin repetirlos ni recuperar una emisión de una consulta anterior", async () => {
+    let finish: () => void = () => undefined
+    const slow = new Promise<StreamCard[]>((resolve) => {
+      finish = () => resolve([])
+    })
+    const live = vi
+      .fn()
+      .mockReturnValueOnce(slow)
+      .mockResolvedValueOnce([stream("ibai", 1), stream("poco", 2)])
+    vi.stubGlobal("api", { catalog: { live } })
+    const { last } = render(use, { data, order: "espectadores", sketch: undefined })
+    expect(live).not.toHaveBeenCalled()
+    const pins = pinStore()
+    const ibai = { login: "ibai", pinned: true, updatedAt: 1 }
+    act(() => {
+      pins.write([ibai])
+    })
+    expect(last().pinsStatus).toBe("loading")
+    await act(async () => {
+      pins.write([{ ...ibai, login: "poco", updatedAt: 2 }, ibai])
+    })
+    await act(async () => finish())
+    expect(last().pinsStatus).toBe("ready")
+    expect(last().pinned.map((c) => c.login)).toEqual(["poco", "ibai"])
+    expect(last().popular).toEqual([])
+    expect(lineupOf("poco", last()).map((c) => c.login)).toEqual(["poco", "ibai", "mucho"])
+    live.mockResolvedValueOnce([])
+    await act(async () => last().refreshPins())
+    expect(last().pinned).toEqual([])
+    expect(last().following.map((c) => c.login)).toEqual(["mucho"])
+    live.mockRejectedValueOnce(new Error("sin red"))
+    await act(async () => last().refreshPins())
+    expect(last().pinsStatus).toBe("error")
   })
 
   it("cada lista cambia solo cuando cambia lo suyo", () => {
@@ -116,6 +174,9 @@ describe("useHomeChannels", () => {
 
 describe("el canal abierto y su lista", () => {
   const lists: HomeChannels = {
+    pinned: [],
+    pinsStatus: "ready",
+    refreshPins: vi.fn(),
     following: [channel("ana", true), channel("bea", true)],
     popular: [channel("ibai", true), channel("bea", true)],
     recents: [channel("apagado", false), channel("reciente", true)],
@@ -137,6 +198,15 @@ describe("el canal abierto y su lista", () => {
     expect(lineupOf("reciente", lists).map((each) => each.login)).toEqual(["reciente"])
     expect(lineupOf("apagado", lists)).toEqual([])
     expect(lineupOf(undefined, lists)).toEqual([])
+  })
+
+  it("completa la foto que llegó después de abrir un seguido sin sustituir sus otros datos", () => {
+    const opened = { ...channel("ana", true), title: "Al abrir", userId: "13" }
+    const newer = { ...opened, profileImageUrl: "ana.png", title: "Más tarde" }
+    expect(channelToShow("ana", opened, { ...lists, following: [newer] })).toEqual({
+      ...opened,
+      profileImageUrl: newer.profileImageUrl,
+    })
   })
 })
 

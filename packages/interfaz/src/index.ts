@@ -63,8 +63,10 @@ export {
   liveBar,
   useLiveArchive,
 } from "./live-archive"
+export { PinSaveNotice } from "./PinSaveNotice"
 export { pageStorage, readStored, removeStored, writeStored } from "./page-storage"
 export { usePageVisible } from "./page-visible"
+export { pinStore } from "./pins"
 export { type Platform, PlatformContext } from "./platform"
 export { chatDelayOf, TWITCH_VIEWER_LATENCY, useBehind } from "./player/behind"
 export { CHAT_STATUS_TEXT, ChatPanel, Message } from "./player/ChatPanel"
@@ -120,6 +122,7 @@ export {
   loadVisibleImage,
   useChannelNeighbors,
   useFirstVod,
+  useSearchPreload,
   useVisiblePlayback,
   useVisibleStreamTokens,
 } from "./stream-preload"
@@ -134,6 +137,7 @@ export {
   useSyncedVersion,
   useSyncSettled,
 } from "./sync"
+export { usePinSection, usePins } from "./use-pins"
 export {
   prefetchedVodMaster,
   prefetchVod,

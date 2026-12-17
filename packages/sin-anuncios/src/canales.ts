@@ -76,24 +76,62 @@ export type PopularStream = {
   readonly startedAt: string
 }
 
-const toPopular = (node: unknown): PopularStream | null => {
-  const id = textOf(pick(node, "broadcaster", "id"))
-  const login = textOf(pick(node, "broadcaster", "login"))
+const toPopular = (
+  node: unknown,
+  broadcaster = pick(node, "broadcaster"),
+): PopularStream | null => {
+  const id = textOf(pick(broadcaster, "id"))
+  const login = textOf(pick(broadcaster, "login"))
   const viewers = pick(node, "viewersCount")
   const startedAt = textOf(pick(node, "createdAt"))
   if (id === null || !NUMERIC_ID.test(id) || login === null || !LOGIN.test(login)) return null
   if (typeof viewers !== "number" || !Number.isFinite(viewers) || startedAt === null) return null
   return {
-    avatar: textOf(pick(node, "broadcaster", "profileImageURL")),
+    avatar: textOf(pick(broadcaster, "profileImageURL")),
     // name y no displayName, que Twitch traduce, como en las categorías (CATEGORY_FIELDS).
     category: textOf(pick(node, "game", "name")) ?? "",
-    displayName: (textOf(pick(node, "broadcaster", "displayName")) ?? login).slice(0, 60),
+    displayName: (textOf(pick(broadcaster, "displayName")) ?? login).slice(0, 60),
     id,
     login,
     startedAt,
     title: textOf(pick(node, "title")) ?? "",
     viewers,
   }
+}
+
+// Fijados, también sin cuenta. Un usuario nulo ya no existe y un stream nulo no emite.
+// Una respuesta incompleta o con errores no debe traducirse en «0 en directo».
+export const liveChannels = async (
+  logins: readonly string[],
+  red: Fetch = globalFetch,
+): Promise<readonly PopularStream[]> => {
+  const streams: PopularStream[] = []
+  const batchSize = 50
+  for (let i = 0; i < logins.length; i += batchSize) {
+    const batch = logins.slice(i, i + batchSize)
+    const result = await gqlRequest(
+      {
+        query: `query($logins: [String!]) { users(logins: $logins) {
+        id login displayName profileImageURL(width: 150)
+        stream { title viewersCount createdAt game { name } }
+      } }`,
+        variables: { logins: batch },
+      },
+      deviceId(),
+      red,
+    )
+    const users = pick(result, "data", "users")
+    if (pick(result, "errors") || !Array.isArray(users) || users.length !== batch.length)
+      throw new Error("No se pudieron consultar los canales fijados")
+    for (const user of users) {
+      const stream = pick(user, "stream")
+      if (user === null || stream === null) continue
+      const live = toPopular(stream, user)
+      if (live === null) throw new Error("Directo incompleto")
+      streams.push(live)
+    }
+  }
+  return streams
 }
 
 // Los directos más vistos, como invitado, para la primera pantalla sin cuenta. language: el código de dos letras del
