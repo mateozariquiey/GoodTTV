@@ -12,7 +12,14 @@ import { createConexiones } from "./conexiones"
 import { Empalme, type EmpalmeEvent, type EmpalmeOptions } from "./empalme"
 import { type Bytes, firstVideoPts, fmp4FirstVideoTime, trimFmp4, trimTs } from "./media-time"
 import { AUDIO_ONLY, type Variant, type Want } from "./playlist"
-import { type Fetch, getBytes, HttpError, prefetchTokens, videoTrackOf } from "./twitch-source"
+import {
+  type Fetch,
+  getBytes,
+  HttpError,
+  prefetchTokens,
+  prepareStreams,
+  videoTrackOf,
+} from "./twitch-source"
 
 // Modos de retraso (LatencyMode en los contratos de cada app) y lo que cambia en el empalme.
 const MODES = {
@@ -527,7 +534,12 @@ export const createDirecto = ({
     if (url.pathname === "/stream/vod") return serveVod(query, request)
     if (url.pathname === "/stream/precargar-tokens") {
       const logins = (query.get("canales") ?? "").split(",").filter((login) => LOGIN.test(login))
-      if (logins.length > 0) void prefetchTokens(logins, red)
+      if (query.get("listas") === "1") {
+        void prepareStreams(
+          logins.filter((login) => login !== active?.login && login !== warm?.login),
+          red,
+        )
+      } else if (logins.length > 0) void prefetchTokens(logins, red)
       return Promise.resolve(reply(204, TEXT))
     }
     if (url.pathname === "/stream/conexiones") {

@@ -91,12 +91,14 @@ export const initialAbrHint = (
 }
 
 // Precarga en un solo POST por lotes a GQL los tokens de reproducción de los primeros canales visibles en Inicio.
-export const prefetchStreamTokens = (logins: readonly string[]): void => {
+export const prefetchStreamTokens = (logins: readonly string[], lists = false): void => {
   if (logins.length === 0) return
   const unique = [...new Set(logins)].slice(0, 6)
-  void fetch(`/stream/precargar-tokens?canales=${encodeURIComponent(unique.join(","))}`).catch(
-    () => undefined,
-  )
+  const extra =
+    lists && !constrainedConnection() && networkInfo()?.type !== "cellular" ? "&listas=1" : ""
+  void fetch(
+    `/stream/precargar-tokens?canales=${encodeURIComponent(unique.join(","))}${extra}`,
+  ).catch(() => undefined)
 }
 
 // Reabre conexiones ociosas (gql, usher, listas) al volver a Inicio para ahorrar el DNS+TLS del siguiente clic.

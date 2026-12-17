@@ -183,18 +183,26 @@ export const sessionKind = (
   return { platform, playerType }
 }
 
-// Solo se comparte el token de invitado de un mismo canal y tipo de sesión, por red. Cada apertura pide su
-// propia lista maestra a usher. Las peticiones en curso van aparte para que el límite de la caché no las expulse.
+// El token y la lista preparada son de un mismo canal y tipo de sesión, por red.
+// Las peticiones en curso van aparte para que el límite de la caché no las expulse.
 type StreamToken = TokenData & { readonly expires: number }
 type TokenBatch = { readonly done: Promise<void>; readonly waitUntil: number }
+type Preparation = { readonly until: number; source?: OpenedVariant }
+type CachedToken = {
+  readonly expiresAt: number
+  readonly token: StreamToken
+  prepared?: Preparation
+}
 type TokenCache = {
-  readonly ready: Map<string, { readonly expiresAt: number; readonly token: StreamToken }>
+  readonly ready: Map<string, CachedToken>
   readonly batches: Map<string, TokenBatch>
   readonly requests: Map<string, Promise<StreamToken>>
 }
 const TOKEN_MARGIN_MS = 60_000
 const TOKEN_MAX_TTL_MS = 15 * 60_000
 const MAX_PREFETCH_BATCH = 6
+export const PRIMARY_SOURCE = "mobile_feed@android"
+const PREPARED_MS = 5 * 60_000
 // Una ida y vuelta normal de GQL (~190 ms) desde que salió el lote. Un clic tardío no vuelve a esperar.
 const BATCH_WAIT_MS = 250
 const tokenCaches = new WeakMap<Fetch, TokenCache>()
@@ -221,10 +229,10 @@ const streamTokenOf = (data: unknown): StreamToken | null => {
   }
 }
 
-const readCachedToken = (cache: TokenCache, key: string): StreamToken | null => {
+const readCachedToken = (cache: TokenCache, key: string): CachedToken | null => {
   const entry = cache.ready.get(key)
   if (entry === undefined) return null
-  if (Date.now() < entry.expiresAt) return entry.token
+  if (Date.now() < entry.expiresAt) return entry
   cache.ready.delete(key)
   return null
 }
@@ -243,7 +251,7 @@ const storeCachedToken = (cache: TokenCache, key: string, token: StreamToken): v
 export const prefetchTokens = async (
   channels: readonly string[],
   red: Fetch = globalFetch,
-  source = "mobile_feed@android",
+  source = PRIMARY_SOURCE,
 ): Promise<void> => {
   const cache = cacheFor(red)
   const pending = new Map<string, string>()
@@ -336,6 +344,53 @@ const fetchMasterWithToken = async (
   )
 }
 
+// Twitch empieza a contar el anuncio de entrada al pedir la primera lista de medios.
+// Basta una consulta en cualquier calidad. No guardamos los trozos de esa lista:
+// el empalme pedirá el directo actualizado en la calidad que elija el reproductor.
+export const prepareStreams = async (channels: readonly string[], red: Fetch): Promise<void> => {
+  const logins = [...new Set(channels)].slice(0, MAX_PREFETCH_BATCH)
+  await prefetchTokens(logins, red)
+  const cache = cacheFor(red)
+  await Promise.all(
+    logins.map(async (login) => {
+      const entry = readCachedToken(cache, tokenKey(login, PRIMARY_SOURCE))
+      if (!entry || (entry.prepared && entry.prepared.until > Date.now())) return
+      const preparation: Preparation = { until: Date.now() + PREPARED_MS }
+      entry.prepared = preparation
+      try {
+        const master = await fetchMasterWithToken(
+          login,
+          sessionKind(PRIMARY_SOURCE).platform,
+          entry.token,
+          red,
+        )
+        const source = fromMaster(master, entry.token.expires, null)
+        if (entry.prepared !== preparation) return
+        await getText(source.url, {}, red)
+        preparation.source = source
+      } catch {
+        // Si falla, el clic sigue el camino normal, incluida la renovación del token.
+        if (entry.prepared === preparation) delete entry.prepared
+      }
+    }),
+  )
+}
+
+// Consultar no consume la sesión. Al pasar por varias tarjetas con el ratón, un
+// precalentamiento sustituye al anterior y al volver interesa la misma sesión.
+export const preparedVariant = (
+  channel: string,
+  want: Want | null,
+  red: Fetch,
+): OpenedVariant | undefined => {
+  const entry = readCachedToken(cacheFor(red), tokenKey(channel, PRIMARY_SOURCE))
+  const prepared = entry?.prepared
+  if (!prepared?.source || prepared.until <= Date.now()) return
+  const source = prepared.source
+  const variant = matchVariant(source.variants, want, source.audio)
+  return variant && { ...source, ...variant }
+}
+
 // Abre una sesión de invitado de un tipo de reproductor (site, embed, popout, mobile_feed@android…) y elige la
 // variante pedida. Si ya hay un token precargado y vigente, se salta GQL; si usher lo rechaza, reintenta con uno nuevo.
 export const openVariant = async (
@@ -370,7 +425,9 @@ export const openVariant = async (
   for (let attempt = 0; ; attempt++) {
     // También al reintentar: otra apertura puede haber renovado ya el token rechazado.
     const cached = readCachedToken(cache, key)
-    token = cached ?? (await request())
+    token = cached?.token ?? (await request())
+    // Se abrió por su cuenta. No recuperar después una preparación fallida o tardía.
+    if (cached) delete cached.prepared
     try {
       master = await fetchMasterWithToken(channel, platform, token, red)
       break
@@ -388,13 +445,17 @@ export const openVariant = async (
       throw error
     }
   }
+  return fromMaster(master, token.expires, want)
+}
+
+const fromMaster = (master: string, expires: number, want: Want | null): OpenedVariant => {
   const { audio, variants } = parseVariants(master)
   const variant = matchVariant(variants, want, audio)
   if (variant === undefined) throw new NotLiveError("la lista maestra no tiene vídeo")
   return {
     ...variant,
     broadcastId: broadcastIdOf(master),
-    expires: token.expires,
+    expires,
     ...(audio === undefined ? {} : { audio }),
     variants,
   }

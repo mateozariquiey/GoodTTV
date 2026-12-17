@@ -556,10 +556,15 @@ existía porque su `parent` lo exigía.
   visibles. Al desplazarse por la lista pueden pedir hasta dos lotes más de canales recién llegados
   a la vista. Esperan a que lleve 300 ms quieta. En la extensión, al empezar a reproducir un canal
   se preparan también hasta seis de la barra de Siguiendo. Estos lotes adicionales se omiten en
-  redes lentas o con ahorro de datos. No descargan listas de reproducción, vídeo ni audio.
-  Las flechas preparan los vecinos y la cuadrícula agrupa las celdas que se van a abrir.
-  `twitch-source.ts` comparte las peticiones de la misma red y tipo de sesión. El clic aprovecha un lote
-  pendiente hasta que lleva 250 ms en vuelo. Si tarda más, sigue por su cuenta.
+  redes lentas o con ahorro de datos. Las flechas preparan los vecinos y la cuadrícula agrupa las
+  celdas que se van a abrir. `twitch-source.ts` comparte las peticiones de la misma red y tipo de
+  sesión. El clic aprovecha un lote pendiente hasta que lleva 250 ms en vuelo. Si tarda más, sigue por su cuenta.
+  En la extensión y Android, salvo en la cuadrícula, también se piden una vez la maestra y una lista de
+  medios por canal, sin audio ni vídeo. Así puede pasar el anuncio de entrada mientras se elige canal.
+  En Android solo se hace con wifi sin límite y en la extensión se omite si detecta red móvil, lenta
+  o ahorro de datos. La sesión vale hasta cinco minutos o hasta que caduque el token en la caché.
+  Al abrir o precalentar se pide la lista actual de la calidad elegida. Si falla o terminó la emisión,
+  se abre una sesión nueva antes de ofrecer las calidades. El clic nunca espera a estas precargas de listas.
 - **Precalentar un canal** (`/stream/<canal>/precalentar`). La extensión lo hace con el ratón, Android al
   soltar el dedo tras un toque y la TV con 400 ms de foco. También se puede preparar el último canal visto al
   volver a Inicio si sigue en directo. Se abre la sesión principal sin interrumpir lo que suena. Cuando se abre

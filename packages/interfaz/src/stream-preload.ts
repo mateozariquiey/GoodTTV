@@ -5,6 +5,7 @@ import { constrainedConnection, prefetchStreamTokens } from "./player/prewarm"
 import { prefetchVodAccess } from "./vod-cache"
 
 type Preload = (logins: readonly string[]) => void
+const prepareVisible: Preload = (logins) => prefetchStreamTokens(logins, true)
 
 // Con loading="lazy", Chrome llega a pedir las 30 miniaturas de debajo del directo mientras aún
 // baja el primer fragmento. Un observador compartido por las tarjetas y el chat. La URL va en data-src.
@@ -31,7 +32,7 @@ export const useVisibleStreamTokens = (
   shown: boolean,
   listKey: number | string | undefined,
   {
-    preload = prefetchStreamTokens,
+    preload = prepareVisible,
     warmConnections,
     sidebar = false,
   }: {
@@ -176,7 +177,7 @@ export const useChannelNeighbors = (
   lineup: readonly Channel[],
   login: string,
   prepare: boolean,
-  preload: Preload = prefetchStreamTokens,
+  preload: Preload = prepareVisible,
 ) => {
   const position = lineup.findIndex((channel) => channel.login === login)
   const neighbor = (delta: number) =>

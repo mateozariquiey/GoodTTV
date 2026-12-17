@@ -689,6 +689,61 @@ describe("createDirecto", () => {
     expect((await reopenReq).status).toBe(200)
   })
 
+  it.each([false, true])(
+    "vuelve tras pasar por otra tarjeta y sirve la calidad vigente (reinicio: %s)",
+    async (restart) => {
+      let masters = 0
+      let lists = 0
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        if (init?.method === "HEAD") return new Response()
+        const host = new URL(String(input)).hostname
+        if (host === "gql.twitch.tv") {
+          const token = {
+            data: {
+              streamPlaybackAccessToken: {
+                signature: "s",
+                value: JSON.stringify({ expires: Date.now() / 1000 + 600 }),
+              },
+            },
+          }
+          return Response.json(Array.isArray(JSON.parse(String(init?.body))) ? [token] : token)
+        }
+        if (host === "usher.ttvnw.net") {
+          const resolution = ++masters === 1 ? "1920x1080" : "1280x720"
+          return new Response(`#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=${resolution},FRAME-RATE=60
+https://v.example/${resolution}.m3u8`)
+        }
+        lists++
+        if (lists === 1) return new Response("#EXTM3U\n#EXTINF:2,anuncio\nad.ts")
+        if (restart && String(input).includes("1080")) return new Response("", { status: 404 })
+        return new Response(
+          [
+            "#EXTM3U",
+            "#EXT-X-TWITCH-LIVE-SEQUENCE:100",
+            ...[1, 2, 3, 4].map((i) => `#EXTINF:2,live\nhttps://v.example/${i}.ts`),
+          ].join("\n"),
+        )
+      }
+      const engine = createDirecto({ fetch })
+      directo = engine
+      await engine.handle(url("/stream/precargar-tokens?canales=uno&listas=1"))
+      await vi.waitFor(() => expect(lists).toBe(1))
+      if (!restart) {
+        await engine.handle(url("/stream/uno/precalentar"))
+        await vi.waitFor(() => expect(lists).toBe(2))
+        await engine.handle(url("/stream/dos/precalentar"))
+      }
+      const master = await engine.handle(url("/stream/uno/master.m3u8?visita=x"))
+      const child = (await master.text()).split("\n").find((line) => line.startsWith("/stream/"))
+      expect(child).toContain(restart ? "1280x720" : "1920x1080")
+      const response = await engine.handle(url(child ?? ""))
+      expect(response.status).toBe(200)
+      expect(await response.text()).toContain("https://v.example/4.ts")
+      expect(masters).toBe(2)
+    },
+  )
+
   it("atiende /stream/conexiones y /stream/precargar-tokens con 204", async () => {
     const { directo } = open()
     const connRes = await directo.handle(url("/stream/conexiones"))

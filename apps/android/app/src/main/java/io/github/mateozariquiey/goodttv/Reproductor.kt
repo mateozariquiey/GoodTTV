@@ -1459,7 +1459,9 @@ class Reproductor(
         // Precargar en un solo POST por lotes los tokens GQL de los primeros canales visibles en Inicio.
         fun precargarTokens(motor: Motor, canales: String) {
             if (canales.isEmpty()) return
-            pedirAlMotor(motor, "/stream/precargar-tokens?canales=${Uri.encode(canales)}")
+            // Las dos listas por canal solo en wifi sin límite de datos.
+            val listas = if (conexion(motor.web.context).second != null) "&listas=1" else ""
+            pedirAlMotor(motor, "/stream/precargar-tokens?canales=${Uri.encode(canales)}$listas")
         }
 
         // Reabrir conexiones ociosas a gql, usher y listas al volver a Inicio.

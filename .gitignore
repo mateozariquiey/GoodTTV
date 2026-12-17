@@ -1,6 +1,8 @@
 node_modules/
 out/
-/apps/navegador/helium/
+/apps/navegador/Ardia/
+/apps/navegador/Ardia.anterior/
+/apps/navegador/helium
 /apps/navegador/helium.anterior/
 dist/
 test-results/

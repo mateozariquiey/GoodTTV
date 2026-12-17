@@ -4,6 +4,8 @@ import {
   NotLiveError,
   openVariant,
   prefetchTokens,
+  preparedVariant,
+  prepareStreams,
   sessionKind,
   Vod,
   vodHour,
@@ -262,6 +264,73 @@ const redDeTokens = ({
   const abrir = (login: string, source = principal) => openVariant(login, source, "dev", null, red)
   return { abrir, consultas, red, totalMaestras: () => maestras }
 }
+
+describe("preparar directos visibles", () => {
+  it("consulta solo las listas, comparte el adelanto entre calidades aunque el ratón pase dos veces", async () => {
+    const rutas: string[] = []
+    const { red, consultas } = redDeTokens({
+      usher: (url) => {
+        rutas.push(url.pathname)
+        if (url.hostname === "v.example") return new Response("#EXTM3U\n#EXTINF:2,anuncio\nad.ts")
+        return new Response(
+          `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080
+https://v.example/alta.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+https://v.example/baja.m3u8`,
+        )
+      },
+    })
+    await prepareStreams(["uno", "uno"], red)
+    await prepareStreams(["uno"], red)
+    expect(consultas).toEqual([["uno"]])
+    expect(rutas).toEqual(["/api/channel/hls/uno.m3u8", "/alta.m3u8"])
+    const baja = preparedVariant("uno", { resolution: "640x360", fps: 30 }, red)
+    expect(baja?.url).toBe("https://v.example/baja.m3u8")
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/alta.m3u8")
+    expect(rutas).toHaveLength(2)
+  })
+
+  it("descarta la maestra si falla la primera lista o si la preparación caducó", async () => {
+    vi.useFakeTimers()
+    const { red, abrir, totalMaestras, consultas } = redDeTokens({
+      usher: (url) =>
+        url.hostname === "v.example" && url.pathname === "/480p.m3u8"
+          ? new Response("", { status: 503 })
+          : maestra(),
+    })
+    await prepareStreams(["uno"], red)
+    await abrir("uno")
+    expect(totalMaestras()).toBe(3)
+    const otra = redDeTokens()
+    await prepareStreams(["dos"], otra.red)
+    expect(preparedVariant("dos", null, otra.red)).toBeDefined()
+    vi.advanceTimersByTime(300_000)
+    expect(preparedVariant("dos", null, otra.red)).toBeUndefined()
+    await otra.abrir("dos")
+    expect(otra.totalMaestras()).toBe(3)
+    expect(consultas).toEqual([["uno"]])
+  })
+
+  it("el clic no espera una lista lenta ni recupera su respuesta tardía al volver", async () => {
+    let finish: (response: Response) => void = () => {}
+    const pending = new Promise<Response>((resolve) => (finish = resolve))
+    const { red, abrir, totalMaestras } = redDeTokens({
+      usher: (url) => {
+        if (url.hostname !== "v.example") return maestra()
+        return pending
+      },
+    })
+    const preload = prepareStreams(["uno"], red)
+    await vi.waitFor(() => expect(totalMaestras()).toBe(2))
+    await abrir("uno")
+    finish(new Response("#EXTM3U"))
+    await preload
+    expect(preparedVariant("uno", null, red)).toBeUndefined()
+    await abrir("uno")
+    expect(totalMaestras()).toBe(4)
+  })
+})
 
 describe("caché y precarga por lotes de tokens", () => {
   it("precarga hasta seis canales distintos en un POST y reutiliza el token al abrir", async () => {

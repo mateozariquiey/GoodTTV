@@ -13,6 +13,8 @@
       "!**/node_modules",
       "!**/out",
       "!**/dist",
+      "!apps/navegador/Ardia",
+      "!apps/navegador/Ardia.anterior",
       "!apps/navegador/helium",
       "!apps/navegador/helium.anterior",
       "!**/test-results",

@@ -18,6 +18,8 @@ import {
   NotLiveError,
   type OpenedVariant,
   openVariant,
+  PRIMARY_SOURCE,
+  preparedVariant,
   probeTime,
   Vod,
   type VodSegment,
@@ -26,10 +28,8 @@ import {
 } from "./twitch-source"
 
 const POLL_MS = 2000
-// Sesiones de invitado por defecto, por orden de preferencia. mobile_feed@android va la primera porque en las pruebas
-// (D16 y mediciones posteriores) no trae preroll ni midroll y responde más rápido: abriéndola primero y escalonando las
-// de respaldo reducimos la contención en 3G/4G sin perder protección frente a anuncios.
-const SOURCES = ["mobile_feed@android", "embed", "site", "popout"]
+// La principal también puede traer anuncio de entrada. En ese caso se adelantan los respaldos.
+const SOURCES = [PRIMARY_SOURCE, "embed", "site", "popout"]
 const HEDGE_OPEN_MS = 4000 // margen amplio para 3G/Metro: solo abre respaldos antes si la primaria tarda de verdad (o ante anuncio/error al instante)
 const BACKUP_DELAY_MS = 4500 // dejamos la red libre para que el reproductor arranque y estabilice el búfer inicial
 const BACKUP_STEP_MS = 1200 // separación entre aperturas de respaldo en segundo plano para no saturar enlaces lentos
@@ -365,8 +365,20 @@ export class Empalme {
   private async startSession(session: Session, handoff?: OpenedVariant): Promise<void> {
     if (session.started || this.stopped) return
     session.started = true
-    await this.open(session, handoff)
-    if (!this.stopped) this.loop(session)
+    // Antes de ofrecer calidades de una maestra preparada, comprobar que la emisión
+    // sigue ahí. Si el canal reinició, puede que la nueva ya no tenga esas calidades.
+    const prepared =
+      !handoff && session.type === PRIMARY_SOURCE && this.red
+        ? preparedVariant(this.channel, this.want, this.red)
+        : undefined
+    let first: string | undefined
+    if (prepared) {
+      const text = await this.fetchPlaylist(prepared.url).catch(() => "")
+      if (this.stopped) return
+      if (text.includes("#EXTINF:") && !text.includes("#EXT-X-ENDLIST")) first = text
+    }
+    await this.open(session, first ? prepared : handoff)
+    if (!this.stopped) this.loop(session, session.url === prepared?.url ? first : undefined)
   }
 
   private launchBackups(staggered: boolean): void {
@@ -755,12 +767,17 @@ export class Empalme {
     }
   }
 
-  private async pollNow(session: Session): Promise<void> {
+  private async pollNow(session: Session, initial?: string): Promise<void> {
     if (session.url === null || this.stopped) return
     const generation = this.generation
     const variantGen = this.variantGen
     try {
-      this.receive(session, await this.fetchPlaylist(session.url), generation, variantGen)
+      this.receive(
+        session,
+        initial ?? (await this.fetchPlaylist(session.url)),
+        generation,
+        variantGen,
+      )
     } catch (error) {
       if (generation === this.generation && variantGen === this.variantGen) {
         this.log({ error: String(error).slice(0, 120), ev: "error-lista", type: session.type })
@@ -785,10 +802,10 @@ export class Empalme {
 
   // Cada sesión consulta en cuanto abre y luego cada POLL_MS a hora fija, con las fases repartidas entre las
   // sesiones.
-  private loop(session: Session): void {
+  private loop(session: Session, first?: string): void {
     const phase = this.startedAt + (session.priority * POLL_MS) / this.sessions.length
     const slot = (from: number): number => phase + Math.ceil((from - phase) / POLL_MS) * POLL_MS
-    const tick = async (): Promise<void> => {
+    const tick = async (initial?: string): Promise<void> => {
       const startedAt = Date.now()
       if (this.stopped) return
       if (this.canSkipPoll(session, startedAt)) {
@@ -797,7 +814,7 @@ export class Empalme {
       }
       // Solo se reabre ante un error: una sesión nueva puede traer preroll.
       if (session.state === "error" && Date.now() >= session.retryAt) await this.open(session)
-      if (session.url !== null && !this.stopped) await this.pollNow(session)
+      if (session.url !== null && !this.stopped) await this.pollNow(session, initial)
       if (this.stopped) return
       // La siguiente, en su fase y al menos medio periodo después (la primera, al abrir, no va en fase).
       schedule(slot(Math.max(Date.now(), startedAt + POLL_MS / 2)))
@@ -809,7 +826,7 @@ export class Empalme {
       }, at - Date.now())
       this.timers.add(timer)
     }
-    void tick()
+    void tick(first)
   }
 
   // Los hosts de los fragmentos de Twitch tienen TTL 0 y su DNS tarda ~0,3 s, con cualquier resolvedor (4 nov, REN-3): es

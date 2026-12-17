@@ -23,7 +23,9 @@ on your device.
 ## What is sent, and to whom
 
 - **Twitch** (`twitch.tv`, `ttvnw.net`, `live-video.net`, `cloudfront.net`, `jtvnw.net`): the requests needed to play
-  streams and VODs, search, and show their chat, as any Twitch player does. If you link your account, its token goes
+  streams and VODs, search, and show their chat, as any Twitch player does. To speed up playback,
+  GoodTTV may request playlists from Twitch for channels in view and nearby channels before you open them.
+  If you link your account, its token goes
   with the requests that need it: your followed channels, reading chat and, if you allow it, the messages you write in
   chat and your emotes. Linking uses Twitch's own sign-in page, so GoodTTV never sees your password.
 - **7TV, BetterTTV and FrankerFaceZ:** the Twitch id of the channel you open, to load its emotes.

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { initialAbrHint, rememberBandwidth } from "./prewarm"
+import { initialAbrHint, prefetchStreamTokens, rememberBandwidth } from "./prewarm"
 
 const connection = (values: object) => vi.stubGlobal("navigator", { connection: values })
 afterEach(() => {
@@ -69,4 +69,21 @@ describe("calidad del primer fragmento del directo", () => {
     rememberBandwidth(8_000_000)
     expect(initialAbrHint().q0).toBe("852x480@30")
   })
+})
+
+it("solo prepara listas en una red sin restricciones y cuando se piden", () => {
+  const request = vi.fn(async () => new Response())
+  vi.stubGlobal("fetch", request)
+  connection({ effectiveType: "4g" })
+  prefetchStreamTokens(["uno"])
+  prefetchStreamTokens(["dos"], true)
+  for (const info of [{ saveData: true }, { type: "cellular" }, { effectiveType: "3g" }]) {
+    connection(info)
+    prefetchStreamTokens(["tres"], true)
+  }
+  expect(request.mock.calls.map((args: unknown[]) => args[0])).toEqual([
+    "/stream/precargar-tokens?canales=uno",
+    "/stream/precargar-tokens?canales=dos&listas=1",
+    ...Array(3).fill("/stream/precargar-tokens?canales=tres"),
+  ])
 })
