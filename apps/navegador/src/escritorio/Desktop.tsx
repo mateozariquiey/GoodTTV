@@ -177,18 +177,28 @@ export const Desktop = () => {
   useEffect(() => {
     if (route.view !== "channel" && route.view !== "vod" && route.view !== "grid") setTheater(false)
   }, [route.view])
-  // Entrando por enlace o desde otra lista, las flechas pueden no cubrir ningún seguido.
-  // Esperar al primer «playing». El motor descarta lo ya pedido en Inicio o por las flechas.
+  // Preparar la columna en Inicio y en cuanto el canal actual empieza a reproducir (sin competir
+  // con su primer fotograma). La clave refleja los directos visibles para incorporar los nuevos y
+  // renovar la preparación mientras se ve un canal durante rato largo.
   const [started, setStarted] = useState<string>()
   useEffect(() => {
     if (started !== channel?.login) setStarted(undefined)
   }, [channel?.login, started])
+  const sidebarKey = useMemo(
+    () =>
+      [...pinned, ...following]
+        .filter((each) => each.live)
+        .slice(0, 24)
+        .map((each) => each.login)
+        .join(","),
+    [following, pinned],
+  )
   const sidebar = useVisibleStreamTokens(
-    started === channel?.login &&
+    (channel === undefined || started === channel.login) &&
       !theater &&
       unreachable === undefined &&
-      following.length + pinned.length > 0,
-    started, // una vez por canal, sin volver a pedir en cada refresco de los seguidos
+      sidebarKey !== "",
+    sidebarKey,
     { sidebar: true },
   )
   const search = useRef<HTMLInputElement>(null)

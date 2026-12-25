@@ -104,9 +104,25 @@ export type MediaSegment = {
   readonly url: string
 }
 
+export type AdBreak = {
+  readonly duration: number | null // duración del anuncio actual (s)
+  readonly podFilledDuration: number | null // duración total del bloque de anuncios (s)
+  readonly podLength: number | null // cuántos anuncios trae el bloque
+  readonly podPosition: number | null // índice (0-based) del anuncio actual dentro del bloque
+  readonly remainingS: number | null // segundos estimados hasta el final del bloque en esta lista
+  readonly rollType: string | null // PREROLL, MIDROLL…
+}
+
 export type MediaPlaylist = {
+  readonly adBreak: AdBreak | null
   readonly liveSequence: number | null
   readonly segments: readonly MediaSegment[]
+}
+
+const numberAttr = (value: string | undefined): number | null => {
+  if (value === undefined || value === "") return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
 }
 
 // Lista de medios. Con prefetch, los #EXT-X-TWITCH-PREFETCH (baja latencia) se añaden al final como fragmentos.
@@ -118,6 +134,15 @@ export type MediaPlaylist = {
 export const parseMedia = (text: string, prefetch = false): MediaPlaylist => {
   const segments: MediaSegment[] = []
   const adRanges: (readonly [number, number])[] = []
+  let lastAdRange: {
+    readonly duration: number | null
+    readonly podFilledDuration: number | null
+    readonly podLength: number | null
+    readonly podPosition: number | null
+    readonly rollType: string | null
+    readonly startMs: number
+  } | null = null
+  let serverTimeMs: number | null = null
   let seq = 0
   let duration = 0
   let title = ""
@@ -157,9 +182,26 @@ export const parseMedia = (text: string, prefetch = false): MediaPlaylist => {
       discontinuity = true
     } else if (line.startsWith("#EXT-X-DATERANGE:")) {
       const range = attrs(line.slice(17))
-      if (range["CLASS"] === "twitch-stitched-ad" || range["ID"]?.startsWith("stitched-ad-")) {
+      if (range["CLASS"] === "timestamp") {
+        const s = numberAttr(range["X-SERVER-TIME"])
+        if (s !== null) serverTimeMs = s * 1000
+      } else if (
+        range["CLASS"] === "twitch-stitched-ad" ||
+        range["ID"]?.startsWith("stitched-ad-")
+      ) {
         const start = Date.parse(range["START-DATE"] ?? "")
-        adRanges.push([start, start + Number(range["DURATION"] ?? 0) * 1000])
+        const adDuration = numberAttr(range["DURATION"])
+        if (Number.isFinite(start) && adDuration !== null) {
+          adRanges.push([start, start + adDuration * 1000])
+        }
+        lastAdRange = {
+          duration: adDuration,
+          podFilledDuration: numberAttr(range["X-TV-TWITCH-AD-POD-FILLED-DURATION"]),
+          podLength: numberAttr(range["X-TV-TWITCH-AD-POD-LENGTH"]),
+          podPosition: numberAttr(range["X-TV-TWITCH-AD-POD-POSITION"]),
+          rollType: range["X-TV-TWITCH-AD-ROLL-TYPE"] ?? null,
+          startMs: start,
+        }
       }
     } else if (line.startsWith("#EXTINF:")) {
       const value = line.slice(8)
@@ -189,5 +231,48 @@ export const parseMedia = (text: string, prefetch = false): MediaPlaylist => {
     const date = segment.pdt === null ? Number.NaN : Date.parse(segment.pdt)
     if (adRanges.some(([start, end]) => date >= start && date < end)) segment.ad = true
   }
-  return { liveSequence: firstLive === undefined ? liveSequence : firstLive, segments }
+  const lastRegular = [...segments].reverse().find((s) => !s.prefetch)
+  let adBreak: AdBreak | null = null
+  if (lastRegular?.ad === true && lastAdRange !== null) {
+    const posMs =
+      lastRegular.pdt !== null && Number.isFinite(Date.parse(lastRegular.pdt))
+        ? Date.parse(lastRegular.pdt) + lastRegular.duration * 1000
+        : serverTimeMs
+    const {
+      duration: adDur,
+      podFilledDuration: filled,
+      podLength,
+      podPosition,
+      rollType,
+      startMs,
+    } = lastAdRange
+    let remainingS: number | null = null
+    if (adDur !== null) {
+      const elapsedS =
+        posMs !== null && Number.isFinite(startMs) ? Math.max(0, (posMs - startMs) / 1000) : 0
+      const currentRem = Math.max(0, adDur - elapsedS)
+      const moreAds =
+        podLength !== null && podLength > 1 && podPosition !== null && podPosition < podLength - 1
+          ? podLength - 1 - podPosition
+          : 0
+      if (moreAds === 0) {
+        remainingS = currentRem
+      } else if (podPosition === 0 && filled !== null && filled > adDur) {
+        remainingS = Math.max(currentRem, filled - elapsedS)
+      } else {
+        const eachS =
+          filled !== null && podLength !== null && podLength > 0 ? filled / podLength : adDur
+        remainingS = currentRem + moreAds * eachS
+      }
+    }
+    adBreak = {
+      duration: adDur,
+      podFilledDuration: filled,
+      podLength,
+      podPosition,
+      remainingS,
+      rollType,
+    }
+  }
+  return { adBreak, liveSequence: firstLive === undefined ? liveSequence : firstLive, segments }
 }

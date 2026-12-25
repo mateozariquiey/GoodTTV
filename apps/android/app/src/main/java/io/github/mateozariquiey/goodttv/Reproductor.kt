@@ -39,6 +39,8 @@ import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
@@ -217,6 +219,44 @@ internal fun seleccionAdaptable() = AdaptiveTrackSelection.Factory(
     /* bandwidthFraction= */ FRACCION_ANCHO,
 )
 
+// En un anuncio largo sin VOD (hasta 180 s), el motor devuelve 503 tras 20 s de espera en live.m3u8.
+// Reintentar esas 503 locales cada 500 ms (hasta 10 intentos, ~200 s) evita que Media3 aborte la visita y reinicie el
+// empalme desde cero. Los demás errores (CDN de Twitch, 404 de canal apagado, otros códigos) conservan la política normal.
+internal const val MAX_REINTENTOS_503_LOCAL = 10
+internal const val ESPERA_503_LOCAL_MS = 500L
+
+internal fun reintentoCargaDirecto(
+    host: String?,
+    codigoHttp: Int?,
+    intentos: Int,
+    predeterminadoMs: Long,
+    minPredeterminado: Int,
+): Long {
+    if (codigoHttp == 503 && host == HOST) {
+        return if (intentos <= MAX_REINTENTOS_503_LOCAL) ESPERA_503_LOCAL_MS else C.TIME_UNSET
+    }
+    if (intentos > minPredeterminado) return C.TIME_UNSET
+    return predeterminadoMs
+}
+
+@OptIn(UnstableApi::class)
+internal class PoliticaCargaDirecto : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val http = loadErrorInfo.exception as? InvalidResponseCodeException
+        return reintentoCargaDirecto(
+            host = http?.dataSpec?.uri?.host,
+            codigoHttp = http?.responseCode,
+            intentos = loadErrorInfo.errorCount,
+            predeterminadoMs = super.getRetryDelayMsFor(loadErrorInfo),
+            minPredeterminado = super.getMinimumLoadableRetryCount(loadErrorInfo.mediaLoadData.dataType),
+        )
+    }
+
+    override fun getMinimumLoadableRetryCount(dataType: Int): Int =
+        if (dataType == C.DATA_TYPE_MANIFEST) MAX_REINTENTOS_503_LOCAL
+        else super.getMinimumLoadableRetryCount(dataType)
+}
+
 // Media3 (ExoPlayer) con el directo sin anuncios calculado en el propio teléfono: el empalme corre en una WebView sin
 // mostrar (Motor.kt, web/motor.ts) y Media3 le pide la lista y los trozos del VOD por mensajes (MotorDataSource.kt); los
 // fragmentos en directo los pide él mismo a Twitch. Lo usan la pantalla del canal de la app (MainActivity, con el vídeo
@@ -316,6 +356,10 @@ class Reproductor(
         // Un VOD: sus calidades (las mejores primero) y la elegida (null: automática).
         var calidades: List<String> = emptyList()
         var calidad: String? = null
+        // Arranque retenido por un anuncio en todas las sesiones: segundos restantes, 0 si no se sabe, o null.
+        @Volatile var esperaAnuncio: Int? = null
+        var consultandoAnuncio = false
+        var ultimaConsultaAnuncioMs = 0L
     }
 
     // Abre el canal (con «calidad», la que se pida; si no, la del empalme). Con «fondo», mientras está abierto hay un
@@ -985,6 +1029,10 @@ class Reproductor(
                     .put("pausadoDesde", visita.pausa?.desde ?: JSONObject.NULL)
                     .put("imagenPausada", visita.pausa?.imagen ?: JSONObject.NULL)
                     .put("pausaFuera", visita.pausa?.fuera == true)
+                    .put(
+                        "esperaAnuncio",
+                        if (visita.fase == "cargando") visita.esperaAnuncio ?: JSONObject.NULL else JSONObject.NULL,
+                    )
             }
             is Vod -> estado
                 .put("vod", que.id)
@@ -1081,7 +1129,9 @@ class Reproductor(
         val nuevo = ExoPlayer.Builder(contexto)
             .setBandwidthMeter(nuevoMedidor)
             .setTrackSelector(selector)
-            .setMediaSourceFactory(HlsMediaSource.Factory(fuentes))
+            .setMediaSourceFactory(
+                HlsMediaSource.Factory(fuentes).setLoadErrorHandlingPolicy(PoliticaCargaDirecto()),
+            )
             .setLoadControl(
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
@@ -1357,7 +1407,10 @@ class Reproductor(
                 if (abierto !== visita) return // tras un relevo, el del nuevo
                 // Nada que contar: sin esto seguiría despertando a la página cada segundo sin que pase nada.
                 if (visita.fase in FINALES || visita.fase == "sin-red") return
-                if (!vod) muestra(visita)
+                if (!vod) {
+                    muestra(visita)
+                    consultarEsperaAnuncio(visita)
+                }
                 cambio()
                 handler.postDelayed(this, if (vod) TIC_VOD_MS else 1000)
             }
@@ -1418,6 +1471,40 @@ class Reproductor(
 
     private fun marca(visita: Abierto, nombre: String, cuando: Long = SystemClock.elapsedRealtime()) {
         if (!visita.marcas.has(nombre)) visita.marcas.put(nombre, cuando - visita.inicio)
+    }
+
+    // Mientras el directo sigue en «cargando» más de 2 s, consulta /info?ahora=1 cada 2 s para saber si el retraso se
+    // debe a un anuncio de Twitch sin VOD y mostrar los segundos restantes en la pantalla del canal.
+    private fun consultarEsperaAnuncio(visita: Abierto) {
+        val que = visita.que as? Directo ?: return
+        if (visita.fase != "cargando") {
+            visita.esperaAnuncio = null
+            return
+        }
+        val ahora = SystemClock.elapsedRealtime()
+        if (ahora - visita.inicio < 2000L || visita.consultandoAnuncio || ahora - visita.ultimaConsultaAnuncioMs < 2000L) {
+            return
+        }
+        visita.consultandoAnuncio = true
+        visita.ultimaConsultaAnuncioMs = ahora
+        val ruta = "/stream/${que.canal}/info?modo=${que.modo}&visita=${visita.visita}&ahora=1"
+        thread {
+            val restante = try {
+                val json = JSONObject(leer(que.motor, ruta))
+                if (json.has("adWait") && !json.isNull("adWait")) json.getInt("adWait") else null
+            } catch (_: Exception) {
+                null
+            }
+            handler.post {
+                visita.consultandoAnuncio = false
+                if (abierto !== visita) return@post
+                val valor = if (visita.fase == "cargando") restante else null
+                if (visita.esperaAnuncio != valor) {
+                    visita.esperaAnuncio = valor
+                    cambio()
+                }
+            }
+        }
     }
 
     // Una petición al motor fuera del hilo principal.

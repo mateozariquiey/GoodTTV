@@ -13,6 +13,7 @@ import {
   attrs,
   broadcastIdOf,
   matchVariant,
+  parseMedia,
   parseVariants,
   pickVariant,
   type Variant,
@@ -200,25 +201,41 @@ type StreamToken = TokenData & {
 }
 type Pending<T> = { readonly done: Promise<T>; readonly waitUntil: number }
 type Preparation = {
-  readonly until: number
+  until: number
   master?: Pending<string>
+  refreshing?: boolean
   source?: OpenedVariant
 }
 type CachedToken = {
   readonly expiresAt: number
   readonly token: StreamToken
   prepared?: Preparation
+  replacement?: { readonly entry: CachedToken; readonly readyAt: number }
+  rotating?: boolean
 }
 type TokenCache = {
-  readonly ready: Map<string, CachedToken>
+  // Separar la sesión principal de los respaldos evita que abrir canales con anuncio
+  // (4 sesiones cada uno) expulse los directos preparados de Inicio o la columna.
+  readonly primary: Map<string, CachedToken>
+  readonly backups: Map<string, CachedToken>
   readonly batches: Map<string, Pending<void>>
   readonly requests: Map<string, Promise<StreamToken>>
 }
 const TOKEN_MARGIN_MS = 60_000
 const TOKEN_MAX_TTL_MS = 15 * 60_000
+const MAX_PRIMARY_CACHE = 64
+const MAX_BACKUP_CACHE = 40
 const MAX_PREFETCH_BATCH = 6
 export const PRIMARY_SOURCE = "mobile_feed@android"
 const PREPARED_MS = 5 * 60_000
+// A los ~3,5-4 min basta consultar la misma lista de medios para mantener viva la sesión
+// sin provocar otro anuncio de entrada (medido en directo: 10/10 a los 240 y 480 s).
+const REFRESH_BEFORE_MS = 90_000
+// Antes de que caduque el token se prepara la sesión siguiente en segundo plano; mientras
+// cumple un posible anuncio de entrada, la sesión anterior sigue sirviendo aperturas al instante.
+const ROTATE_BEFORE_MS = 90_000
+const ROTATE_PREROLL_MS = 25_000
+const PREPARED_STALL_MS = 20_000
 // Una ida y vuelta normal desde que salió el lote de GQL o la maestra. Un clic tardío no vuelve a esperar.
 const PREFETCH_WAIT_MS = 250
 const tokenCaches = new WeakMap<Fetch, TokenCache>()
@@ -226,11 +243,14 @@ const tokenCaches = new WeakMap<Fetch, TokenCache>()
 const cacheFor = (red: Fetch): TokenCache => {
   let cache = tokenCaches.get(red)
   if (cache === undefined) {
-    cache = { ready: new Map(), batches: new Map(), requests: new Map() }
+    cache = { primary: new Map(), backups: new Map(), batches: new Map(), requests: new Map() }
     tokenCaches.set(red, cache)
   }
   return cache
 }
+
+const tokenMap = (cache: TokenCache, source: string): Map<string, CachedToken> =>
+  source === PRIMARY_SOURCE ? cache.primary : cache.backups
 
 const tokenKey = (channel: string, source: string): string => `${channel.toLowerCase()}:${source}`
 
@@ -245,23 +265,54 @@ const streamTokenOf = (data: unknown): StreamToken | null => {
   }
 }
 
-const readCachedToken = (cache: TokenCache, key: string): CachedToken | null => {
-  const entry = cache.ready.get(key)
+const tokenExpiresAt = (token: StreamToken, now: number): number | null => {
+  const expiresAt = Math.min(token.expires * 1000 - TOKEN_MARGIN_MS, now + TOKEN_MAX_TTL_MS)
+  return Number.isFinite(token.expires) && expiresAt > now ? expiresAt : null
+}
+
+const storeEntry = (cache: TokenCache, source: string, key: string, entry: CachedToken): void => {
+  const map = tokenMap(cache, source)
+  const limit = source === PRIMARY_SOURCE ? MAX_PRIMARY_CACHE : MAX_BACKUP_CACHE
+  map.delete(key)
+  map.set(key, entry)
+  if (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
+
+const readCachedToken = (cache: TokenCache, source: string, key: string): CachedToken | null => {
+  const map = tokenMap(cache, source)
+  const entry = map.get(key)
   if (entry === undefined) return null
-  if (Date.now() < entry.expiresAt) return entry
-  cache.ready.delete(key)
+  const now = Date.now()
+  const replacement = entry.replacement
+  if (
+    replacement !== undefined &&
+    (now >= replacement.readyAt ||
+      now >= entry.expiresAt ||
+      (entry.prepared !== undefined && now >= entry.prepared.until))
+  ) {
+    if (now < replacement.entry.expiresAt) {
+      storeEntry(cache, source, key, replacement.entry)
+      return replacement.entry
+    }
+    delete entry.replacement
+  }
+  if (now < entry.expiresAt) return entry
+  map.delete(key)
   return null
 }
 
-const storeCachedToken = (cache: TokenCache, key: string, token: StreamToken): void => {
-  const now = Date.now()
-  const expiresAt = Math.min(token.expires * 1000 - TOKEN_MARGIN_MS, now + TOKEN_MAX_TTL_MS)
-  if (!Number.isFinite(token.expires) || expiresAt <= now) return
-  cache.ready.set(key, { expiresAt, token })
-  if (cache.ready.size > 40) {
-    const oldest = cache.ready.keys().next().value
-    if (oldest !== undefined) cache.ready.delete(oldest)
-  }
+const storeCachedToken = (
+  cache: TokenCache,
+  source: string,
+  key: string,
+  token: StreamToken,
+): void => {
+  const expiresAt = tokenExpiresAt(token, Date.now())
+  if (expiresAt === null) return
+  storeEntry(cache, source, key, { expiresAt, token })
 }
 
 export const prefetchTokens = async (
@@ -274,7 +325,8 @@ export const prefetchTokens = async (
   for (const raw of channels) {
     const login = raw.toLowerCase()
     const key = tokenKey(login, source)
-    if (cache.batches.has(key) || cache.requests.has(key) || readCachedToken(cache, key)) continue
+    if (cache.batches.has(key) || cache.requests.has(key) || readCachedToken(cache, source, key))
+      continue
     pending.set(key, login)
     if (pending.size >= MAX_PREFETCH_BATCH) break
   }
@@ -296,7 +348,7 @@ export const prefetchTokens = async (
           cache.batches.delete(key)
           if (!Array.isArray(results)) continue
           const token = streamTokenOf(pick(results[index], "data", "streamPlaybackAccessToken"))
-          if (token !== null) storeCachedToken(cache, key, token)
+          if (token !== null) storeCachedToken(cache, source, key, token)
         }
       }),
   }
@@ -399,18 +451,117 @@ export const playlistDelayIncrease = (source: OpenedVariant, text: string): numb
   return 0
 }
 
+const hasLiveMedia = (text: string): boolean => {
+  if (!text.includes("#EXTINF:") || text.includes("#EXT-X-ENDLIST")) return false
+  const last = parseMedia(text, false).segments.at(-1)
+  return last !== undefined && !last.ad
+}
+
+const refreshPrepared = async (
+  cache: TokenCache,
+  key: string,
+  entry: CachedToken,
+  prepared: Preparation,
+  source: OpenedVariant,
+  red: Fetch,
+): Promise<void> => {
+  if (prepared.refreshing) return
+  prepared.refreshing = true
+  try {
+    const text = await getText(source.url, {}, red)
+    if (entry.prepared !== prepared) return
+    if (hasLiveMedia(text) && playlistDelayIncrease(source, text) <= PREPARED_STALL_MS) {
+      prepared.until = Math.min(Date.now() + PREPARED_MS, entry.expiresAt)
+      // Mantener en la parte reciente de la caché los canales activos.
+      if (cache.primary.get(key) === entry) storeEntry(cache, PRIMARY_SOURCE, key, entry)
+    } else {
+      // Un midroll, el final de la emisión o una lista congelada dejan la sesión sin servir.
+      delete entry.prepared
+    }
+  } catch (error) {
+    if (entry.prepared === prepared) delete entry.prepared
+    if (
+      error instanceof HttpError &&
+      (error.status === 400 || error.status === 401 || error.status === 403) &&
+      cache.primary.get(key) === entry
+    ) {
+      cache.primary.delete(key)
+    }
+  } finally {
+    prepared.refreshing = false
+  }
+}
+
+const rotatePrepared = async (
+  cache: TokenCache,
+  key: string,
+  login: string,
+  entry: CachedToken,
+  red: Fetch,
+): Promise<void> => {
+  if (entry.rotating || entry.replacement !== undefined) return
+  entry.rotating = true
+  try {
+    const token = await fetchStreamToken(login, PRIMARY_SOURCE, deviceId(), red, false)
+    if (cache.primary.get(key) !== entry) return
+    const expiresAt = tokenExpiresAt(token, Date.now())
+    if (expiresAt === null) return
+    const master = await fetchMasterWithToken(
+      login,
+      sessionKind(PRIMARY_SOURCE).platform,
+      token,
+      red,
+    )
+    if (cache.primary.get(key) !== entry) return
+    const source = fromMaster(master, token.expires, null)
+    const text = await getText(source.url, {}, red)
+    if (cache.primary.get(key) !== entry) return
+    const now = Date.now()
+    const nextEntry: CachedToken = {
+      expiresAt,
+      token,
+      prepared: { until: Math.min(now + PREPARED_MS, expiresAt), source },
+    }
+    const hasCurrent = entry.prepared?.source !== undefined && entry.prepared.until > now
+    if (hasLiveMedia(text) || !hasCurrent) {
+      if (hasLiveMedia(text)) playlistDelayIncrease(source, text)
+      storeEntry(cache, PRIMARY_SOURCE, key, nextEntry)
+    } else {
+      // Si la sesión nueva entra con anuncio, dejarla madurar mientras la anterior sigue limpia.
+      entry.replacement = { entry: nextEntry, readyAt: now + ROTATE_PREROLL_MS }
+    }
+  } catch {
+    // La sesión vigente sigue sirviendo hasta su vencimiento.
+  } finally {
+    entry.rotating = false
+  }
+}
+
 // Twitch empieza a contar el anuncio de entrada al pedir la primera lista de medios.
 // Basta una consulta en cualquier calidad. No guardamos los trozos de esa lista:
 // el empalme pedirá el directo actualizado en la calidad que elija el reproductor.
 export const prepareStreams = async (channels: readonly string[], red: Fetch): Promise<void> => {
-  const logins = [...new Set(channels)].slice(0, MAX_PREFETCH_BATCH)
+  const logins = [...new Set(channels.map((raw) => raw.toLowerCase()))].slice(0, MAX_PREFETCH_BATCH)
   await prefetchTokens(logins, red)
   const cache = cacheFor(red)
   await Promise.all(
     logins.map(async (login) => {
-      const entry = readCachedToken(cache, tokenKey(login, PRIMARY_SOURCE))
-      if (!entry || (entry.prepared && entry.prepared.until > Date.now())) return
-      const preparation: Preparation = { until: Date.now() + PREPARED_MS }
+      const key = tokenKey(login, PRIMARY_SOURCE)
+      const entry = readCachedToken(cache, PRIMARY_SOURCE, key)
+      if (!entry) return
+      const now = Date.now()
+      if (now >= entry.expiresAt - ROTATE_BEFORE_MS) {
+        await rotatePrepared(cache, key, login, entry, red)
+        return
+      }
+      const current = entry.prepared
+      if (current && current.until > now) {
+        if (current.source && now >= current.until - REFRESH_BEFORE_MS) {
+          await refreshPrepared(cache, key, entry, current, current.source, red)
+        }
+        return
+      }
+      const preparation: Preparation = { until: Math.min(now + PREPARED_MS, entry.expiresAt) }
       entry.prepared = preparation
       try {
         preparation.master = {
@@ -423,7 +574,8 @@ export const prepareStreams = async (channels: readonly string[], red: Fetch): P
         const source = fromMaster(master, entry.token.expires, null)
         // El clic ya puede pedir la calidad que necesita sin esperar a esta lista ni repetir la maestra.
         preparation.source = source
-        playlistDelayIncrease(source, await getText(source.url, {}, red))
+        const text = await getText(source.url, {}, red)
+        if (hasLiveMedia(text)) playlistDelayIncrease(source, text)
       } catch {
         // Si falla, el clic sigue el camino normal, incluida la renovación del token.
         if (entry.prepared === preparation) delete entry.prepared
@@ -439,7 +591,7 @@ export const preparedVariant = (
   want: Want | null,
   red: Fetch,
 ): OpenedVariant | undefined => {
-  const entry = readCachedToken(cacheFor(red), tokenKey(channel, PRIMARY_SOURCE))
+  const entry = readCachedToken(cacheFor(red), PRIMARY_SOURCE, tokenKey(channel, PRIMARY_SOURCE))
   const prepared = entry?.prepared
   if (!prepared?.source || prepared.until <= Date.now()) return
   const source = prepared.source
@@ -469,7 +621,7 @@ export const openVariant = async (
     cache.batches.delete(key)
     const pending = fetchStreamToken(channel, source, device, red, withVod)
       .then((token) => {
-        storeCachedToken(cache, key, token)
+        storeCachedToken(cache, source, key, token)
         return token
       })
       .finally(() => cache.requests.delete(key))
@@ -479,14 +631,16 @@ export const openVariant = async (
 
   for (let attempt = 0; ; attempt++) {
     // También al reintentar: otra apertura puede haber renovado ya el token rechazado.
-    const cached = readCachedToken(cache, key)
+    const cached = readCachedToken(cache, source, key)
     const token = cached?.token ?? (await request())
-    const entry = cached ?? readCachedToken(cache, key)
+    const entry = cached ?? readCachedToken(cache, source, key)
     // También sirven el último canal de Inicio y el que se ha abierto con el ratón o el dedo. Al
     // cerrar solo queda la maestra, durante el mismo plazo que la de una tarjeta. startSession
     // siempre comprueba una lista de medios actual antes de volver a ofrecer sus calidades.
     const pending = entry?.token === token ? entry.prepared?.master : undefined
-    const preparation: Preparation = { until: Date.now() + PREPARED_MS }
+    const preparation: Preparation = {
+      until: entry ? Math.min(Date.now() + PREPARED_MS, entry.expiresAt) : Date.now() + PREPARED_MS,
+    }
     if (source === PRIMARY_SOURCE && entry?.token === token) entry.prepared = preparation
     try {
       const shared = pending && (await waitForPending(pending))
@@ -501,7 +655,8 @@ export const openVariant = async (
       if (!(error instanceof HttpError)) throw new Error("fallo de red en usher")
       const { status } = error
       if (status === 400 || status === 401 || status === 403) {
-        if (cache.ready.get(key)?.token === token) cache.ready.delete(key)
+        const map = tokenMap(cache, source)
+        if (map.get(key)?.token === token) map.delete(key)
         if (cached !== null && attempt === 0) continue
       }
       if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
@@ -576,7 +731,8 @@ export class Vod implements VodSource {
   async open(broadcastId?: string | null): Promise<void> {
     const device = deviceId()
     const cache = cacheFor(this.red)
-    const archive = readCachedToken(cache, tokenKey(this.channel, PRIMARY_SOURCE))?.token.archive
+    const archive = readCachedToken(cache, PRIMARY_SOURCE, tokenKey(this.channel, PRIMARY_SOURCE))
+      ?.token.archive
     // Un token puede durar más que la emisión. Solo vale si la maestra confirma la misma.
     const video =
       archive && archive.broadcastId === broadcastId

@@ -293,6 +293,7 @@ export const ChannelView = ({
             ref={surface}
           />
           <Notice
+            adWait={state.adWait}
             channel={details}
             onPlay={player.play}
             onRetry={player.retry}
@@ -556,6 +557,7 @@ const qualityLabel = (label: string): string => label.replace(/\s*\(source\)$/i,
 
 // Lo que tapa el vídeo cuando no hay nada que ver: cargando, sin directo, fallos y el arranque bloqueado.
 const Notice = ({
+  adWait,
   blocked,
   channel,
   onPlay,
@@ -563,6 +565,7 @@ const Notice = ({
   phase,
   twitchUrl,
 }: {
+  readonly adWait: number | null
   readonly blocked: boolean
   readonly channel: Channel
   readonly onPlay: () => void
@@ -570,8 +573,19 @@ const Notice = ({
   readonly phase: string
   readonly twitchUrl: string
 }) => {
-  if (phase === "loading")
-    return <div aria-label={t("Cargando")} className="spinner" role="status" />
+  if (phase === "loading") {
+    if (adWait === null) return <div aria-label={t("Cargando")} className="spinner" role="status" />
+    return (
+      <div className="stage__notice stage__notice--loading" role="status">
+        <div aria-hidden="true" className="spinner spinner--inline" />
+        <p>
+          {adWait > 0
+            ? t("Twitch está poniendo un anuncio, quedan unos {n} s", { n: adWait })
+            : t("Esperando a que termine el anuncio de Twitch…")}
+        </p>
+      </div>
+    )
+  }
   const body =
     phase === "offline" ? (
       <>

@@ -4,6 +4,7 @@
 // directo, que no lleva anuncios. Investigación privada: docs/decisiones.md (D11).
 import { unwrap } from "./media-time"
 import {
+  type AdBreak,
   AUDIO_ONLY,
   type MediaSegment,
   matchVariant,
@@ -29,6 +30,14 @@ import {
 } from "./twitch-source"
 
 const POLL_MS = 2000
+// En los últimos segundos de un anuncio de entrada (sin directo publicado), consultar cada 500 ms
+// ahorra hasta ~1,5 s de espera muerta al volver el directo.
+const AD_FINAL_WINDOW_S = 3.5
+const AD_FINAL_POLL_MS = 500
+// Si al abrir un canal todas las sesiones caen en una pausa larga (MIDROLL de 60-180 s), se reabre
+// una sesión de respaldo cada 10 s por turnos, conservando siempre la que menos anuncio tiene pendiente.
+const LONG_AD_REMAINING_S = 20
+const LONG_AD_ROTATE_MS = 10_000
 // La principal también puede traer anuncio de entrada. En ese caso se adelantan los respaldos.
 const SOURCES = [PRIMARY_SOURCE, "embed", "site", "popout"]
 const HEDGE_OPEN_MS = 4000 // margen amplio para 3G/Metro: solo abre respaldos antes si la primaria tarda de verdad (o ante anuncio/error al instante)
@@ -55,15 +64,19 @@ type SessionState = "abriendo" | "abierta" | "anuncio" | "directo" | "error"
 type LiveEntry = MediaSegment & { readonly index: number }
 
 type Session = {
-  readonly device: string
+  device: string
   readonly priority: number
   readonly type: string
+  adBreak: AdBreak | null
+  adPolledAt: number
+  adSince: number | null
   backoff: number
   changedAt: number
   live: Map<number, LiveEntry>
   lastSeq: number | null
   liveEdge: number | null
   offset: number | null
+  reopenNow: boolean
   retryAt: number
   started: boolean
   state: SessionState
@@ -161,6 +174,9 @@ export type EmpalmeStatus = {
   // ahora necesita más margen, porque el VOD crece a saltos de ~10 s.
   readonly filling: boolean
   readonly vodFills: number
+  // Arranque retenido por un anuncio en todas las sesiones activas (sin VOD ni directo aún):
+  // segundos restantes estimados (entero >= 1), 0 si hay anuncio sin duración conocida, o null si no espera anuncio.
+  readonly adWait: number | null
 }
 
 const wantId = (want: Want): string => `${want.resolution}@${want.fps}`
@@ -215,6 +231,11 @@ export class Empalme {
   private qualities: readonly { readonly id: string; readonly label: string }[] = []
   private availableVariants: readonly Variant[] = []
   private vodSource: VodSource | null
+  private vodPrefetch: {
+    readonly at: number
+    readonly done: Promise<void>
+    readonly source: VodSource
+  } | null = null
   private vodOpening = false
   private vodScheduled = false
   private vodRetryAt = 0
@@ -269,10 +290,15 @@ export class Empalme {
   private vodFills = 0
   private visitFills = 0 // rellenos desde que empezó la visita actual del reproductor (newVisit)
   private startedAt = Date.now() // origen de las fases de consulta de las sesiones
+  private lastLongAdRotateAt = 0
+  private longAdRotateCursor = 0
 
   constructor(options: EmpalmeOptions) {
     this.channel = options.channel
     this.sessions = (options.sources ?? SOURCES).map((type, priority) => ({
+      adBreak: null,
+      adPolledAt: 0,
+      adSince: null,
       backoff: 0,
       changedAt: Date.now(),
       device: deviceId(),
@@ -281,6 +307,7 @@ export class Empalme {
       liveEdge: null,
       offset: null,
       priority,
+      reopenNow: false,
       retryAt: 0,
       started: false,
       state: "abriendo",
@@ -342,6 +369,7 @@ export class Empalme {
       this.log({ ev: "pausa-simulada", segundos: pause.length })
     }
     this.startedAt = Date.now()
+    this.lastLongAdRotateAt = this.startedAt
     if (pause !== null && pause.every > 0) {
       const timer = setInterval(() => {
         this.simulatedPauseUntil = Date.now() + pause.length * 1000
@@ -473,6 +501,19 @@ export class Empalme {
     this.notify()
   }
 
+  private startupAdWait(): number | null {
+    if (this.out.length > 0 || this.filling !== null) return null
+    const active = this.sessions.filter((session) => session.state !== "error")
+    if (active.length === 0 || active.some((session) => session.state !== "anuncio")) return null
+    const now = Date.now()
+    let min: number | null = null
+    for (const session of active) {
+      const rem = this.remainingAdSeconds(session, now)
+      if (rem !== null && (min === null || rem < min)) min = rem
+    }
+    return min === null ? 0 : Math.ceil(min)
+  }
+
   // Estado para la interfaz: si el canal no emite, calidades disponibles y la elegida.
   status(): EmpalmeStatus {
     return {
@@ -484,6 +525,7 @@ export class Empalme {
       playing: this.playing === null ? null : wantId(this.playing),
       filling: this.filling !== null,
       vodFills: this.vodFills,
+      adWait: this.startupAdWait(),
     }
   }
 
@@ -592,6 +634,7 @@ export class Empalme {
     this.nextSeq = null
     if (!this.vodInjected) {
       this.vodSource = null
+      this.vodPrefetch = null
       this.vodScheduled = false
       this.vodRetryAt = 0
     }
@@ -821,12 +864,32 @@ export class Empalme {
         schedule(slot(startedAt + POLL_MS / 2))
         return
       }
-      // Solo se reabre ante un error: una sesión nueva puede traer preroll.
-      if (session.state === "error" && Date.now() >= session.retryAt) await this.open(session)
+      // Solo se reabre ante un error (o si la rotación de pausas largas la marcó para reabrir).
+      if (session.state === "error" && Date.now() >= session.retryAt) {
+        session.reopenNow = false
+        await this.open(session)
+      }
       if (session.url !== null && !this.stopped) await this.pollNow(session, initial)
       if (this.stopped) return
+      const now = Date.now()
+      if (session.reopenNow) {
+        schedule(now + 50)
+        return
+      }
+      if (
+        this.out.length === 0 &&
+        !this.prewarming &&
+        this.filling === null &&
+        session.state === "anuncio"
+      ) {
+        const rem = this.remainingAdSeconds(session, now)
+        if (rem !== null && rem <= AD_FINAL_WINDOW_S) {
+          schedule(Math.max(now, startedAt + AD_FINAL_POLL_MS))
+          return
+        }
+      }
       // La siguiente, en su fase y al menos medio periodo después (la primera, al abrir, no va en fase).
-      schedule(slot(Math.max(Date.now(), startedAt + POLL_MS / 2)))
+      schedule(slot(Math.max(now, startedAt + POLL_MS / 2)))
     }
     const schedule = (at: number): void => {
       const timer = setTimeout(() => {
@@ -842,8 +905,7 @@ export class Empalme {
   // casi todo lo que tarda el primer fragmento de un host nuevo (~350 ms, frente a ~45 con la conexión hecha). Con la
   // lista ya se sabe el host, así que se abre la conexión antes de que el reproductor la pida, por la misma red (en
   // Android, la de Media3). No hay nada que aprovechar de la respuesta: si falla, el fragmento hará lo de siempre.
-  private warmConnection(segments: readonly MediaSegment[]): void {
-    const url = segments.filter((segment) => !segment.prefetch && !segment.ad).at(-1)?.url
+  private warmHost(url: string | undefined): void {
     if (url === undefined || this.red === undefined) return
     let host: string
     try {
@@ -860,6 +922,10 @@ export class Empalme {
     }).catch(() => undefined)
   }
 
+  private warmConnection(segments: readonly MediaSegment[]): void {
+    this.warmHost(segments.filter((segment) => !segment.prefetch && !segment.ad).at(-1)?.url)
+  }
+
   // Una respuesta pedida antes de un reinicio de la línea de tiempo (o de un cambio de calidad) se descarta.
   receive(
     session: Session,
@@ -871,11 +937,13 @@ export class Empalme {
     if (session.priority === 0 && session.lastSeq === null && this.primary)
       playlistDelayIncrease(this.primary, text)
     const parsed = parseMedia(text, true)
-    const { liveSequence } = parsed
+    const { adBreak, liveSequence } = parsed
     const segments =
       Date.now() < this.simulatedPauseUntil
         ? parsed.segments.map((segment) => ({ ...segment, ad: true, title: "pausa-simulada" }))
         : parsed.segments
+    session.adBreak = Date.now() < this.simulatedPauseUntil ? null : adBreak
+    session.adPolledAt = Date.now()
     // Lista parada (sin error): pasa al terminar o reiniciarse la emisión. Se reabre la sesión.
     const lastSeq = segments.at(-1)?.seq ?? null
     if (lastSeq !== session.lastSeq) Object.assign(session, { changedAt: Date.now(), lastSeq })
@@ -917,15 +985,17 @@ export class Empalme {
     this.preparedForClick = undefined
     if (!this.vodInjected) {
       this.vodSource = null
+      this.vodPrefetch = null
       this.vodRetryAt = 0
       this.openVod()
     }
   }
 
   // Busca el VOD de la emisión actual; si falla, se reintenta como pronto en un minuto (lo pide advance).
-  private openVod(): void {
+  // Durante el precalentamiento al pasar el ratón solo se adelanta si la primaria ya devolvió anuncio.
+  private openVod(allowPrewarm = false): void {
     if (!this.vodWanted || this.vodInjected || this.vodSource !== null || this.vodOpening) return
-    if (Date.now() < this.vodRetryAt || this.stopped || this.prewarming) return
+    if (Date.now() < this.vodRetryAt || this.stopped || (this.prewarming && !allowPrewarm)) return
     this.vodOpening = true
     const generation = this.generation
     const variantGen = this.variantGen
@@ -938,7 +1008,24 @@ export class Empalme {
             return
           this.vodSource = vod
           this.log({ ev: "vod", id: vod.id })
-          this.advance() // por si esperaba al VOD para arrancar
+          // Si todavía no se ha publicado directo, encadenar ya la lista del VOD en paralelo
+          // a los respaldos y calentar la conexión al CDN del VOD (sin descargar vídeo).
+          if (this.out.length === 0) {
+            const done = vod
+              .refresh()
+              .then(() => {
+                if (
+                  generation !== this.generation ||
+                  variantGen !== this.variantGen ||
+                  this.stopped
+                )
+                  return
+                this.warmHost(vod.segments.at(-2)?.url ?? vod.segments.at(-1)?.url)
+              })
+              .catch(() => undefined)
+            this.vodPrefetch = { at: Date.now(), done, source: vod }
+          }
+          if (!this.prewarming) this.advance() // por si esperaba al VOD para arrancar
         },
         (error: unknown) => {
           if (generation === this.generation && variantGen === this.variantGen) {
@@ -977,11 +1064,22 @@ export class Empalme {
     const wasAd = session.state === "anuncio"
     session.state = last?.ad === true ? "anuncio" : "directo"
     if (session.state === "anuncio" && !wasAd) {
-      this.log({ ev: "anuncio", type: session.type })
+      session.adSince = Date.now()
+      this.log({
+        ev: "anuncio",
+        ...(session.adBreak?.rollType ? { roll: session.adBreak.rollType } : {}),
+        ...(session.adBreak?.remainingS != null
+          ? { restanteS: Math.round(session.adBreak.remainingS) }
+          : {}),
+        type: session.type,
+      })
       if (this.staggerBackups) this.launchBackups(false)
       if (this.clockRef === session.type) this.moveClockRef()
-    } else if (wasAd && session.state === "directo")
+    } else if (wasAd && session.state === "directo") {
+      session.adSince = null
+      session.adBreak = null
       this.log({ ev: "fin-anuncio", type: session.type })
+    }
     if (anchorSegment !== undefined && liveSequence !== null) {
       const offset = anchorSegment.seq - liveSequence
       if (session.offset !== null && offset !== session.offset) {
@@ -1131,8 +1229,10 @@ export class Empalme {
           active.length > 0 &&
           active.every((s) => s.state === "anuncio")
         ) {
-          if (this.sessions.some((s) => s.state === "abriendo")) this.openVod()
+          if (this.prewarming) this.openVod(true)
+          else if (this.sessions.some((s) => s.state === "abriendo")) this.openVod()
           else if (this.canFill()) void this.fill()
+          else this.maybeRotateLongAd(active)
         }
         return
       }
@@ -1211,6 +1311,78 @@ export class Empalme {
       const available = this.onPrefetchSegment(target.url, target.map)
       if (this.prewarming) this.preparedForClick = available ?? (() => true)
     }
+  }
+
+  private remainingAdSeconds(session: Session, now: number): number | null {
+    if (session.state !== "anuncio" || session.adBreak?.remainingS == null) return null
+    const elapsedS = Math.max(0, (now - session.adPolledAt) / 1000)
+    return Math.max(0, session.adBreak.remainingS - elapsedS)
+  }
+
+  // En una pausa larga al abrir (MIDROLL de 60-180 s sin VOD), abrir una sesión nueva suele escapar
+  // antes que esperar todo el bloque. Se rota un respaldo cada 10 s y siempre se conserva la sesión
+  // a la que le quede menos anuncio.
+  private maybeRotateLongAd(active: readonly Session[]): void {
+    if (
+      this.prewarming ||
+      this.stopped ||
+      this.vodOpening ||
+      this.sessions.length < 2 ||
+      active.length < 2 ||
+      Date.now() < this.simulatedPauseUntil
+    )
+      return
+    const now = Date.now()
+    if (this.lastLongAdRotateAt === 0) this.lastLongAdRotateAt = now
+    if (now - this.lastLongAdRotateAt < LONG_AD_ROTATE_MS) return
+    const scored = active.map((s) => ({
+      rem: this.remainingAdSeconds(s, now),
+      session: s,
+    }))
+    const known = scored.filter((x): x is { rem: number; session: Session } => x.rem !== null)
+    const longByMeta =
+      known.length === scored.length && known.every((x) => x.rem > LONG_AD_REMAINING_S)
+    const longByAge =
+      known.length === 0 &&
+      active.every((s) => s.adSince !== null && now - s.adSince >= LONG_AD_REMAINING_S * 1000)
+    if (!longByMeta && !longByAge) return
+    // Conservar siempre la sesión con menor tiempo restante (o la más antigua si no hay metadatos).
+    const keeper = scored.slice().sort((a, b) => {
+      const ra = a.rem ?? Number.POSITIVE_INFINITY
+      const rb = b.rem ?? Number.POSITIVE_INFINITY
+      if (ra !== rb) return ra - rb
+      return (
+        (a.session.adSince ?? Number.POSITIVE_INFINITY) -
+          (b.session.adSince ?? Number.POSITIVE_INFINITY) || a.session.priority - b.session.priority
+      )
+    })[0]?.session
+    const candidates = active.filter((s) => s !== keeper)
+    if (candidates.length === 0) return
+    const chosen = candidates[this.longAdRotateCursor % candidates.length]
+    if (chosen === undefined) return
+    this.longAdRotateCursor++
+    this.lastLongAdRotateAt = now
+    const rem = this.remainingAdSeconds(chosen, now)
+    this.log({
+      ev: "reabrir-pausa-larga",
+      ...(rem === null ? {} : { restanteS: Math.round(rem) }),
+      type: chosen.type,
+    })
+    Object.assign(chosen, {
+      adBreak: null,
+      adPolledAt: 0,
+      adSince: null,
+      backoff: 0,
+      device: deviceId(),
+      lastSeq: null,
+      live: new Map(),
+      liveEdge: null,
+      offset: null,
+      reopenNow: true,
+      retryAt: 0,
+      state: "error" as SessionState,
+      url: null,
+    })
   }
 
   private canFill(): boolean {
@@ -1407,7 +1579,15 @@ export class Empalme {
   private async startFromVod(fill: Fill): Promise<void> {
     const source = this.vodSource
     if (source === null) throw new Error("sin VOD")
-    await source.refresh()
+    const prefetch = this.vodPrefetch
+    this.vodPrefetch = null
+    let fresh = false
+    if (prefetch !== null && prefetch.source === source && Date.now() - prefetch.at < 10_000) {
+      await prefetch.done
+      if (!fill.alive()) return
+      fresh = source.segments.length > 0
+    }
+    if (!fresh) await source.refresh()
     const start = source.segments.at(-2)
     if (!fill.alive()) return
     if (start === undefined) throw new Error("el VOD aún es demasiado corto")

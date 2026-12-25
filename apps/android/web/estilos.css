@@ -782,6 +782,8 @@ a.categoria:active {
 
 /* «Seguir viendo»: una fila de fotos que se desliza, con el aro rojo si están en directo. */
 .recientes {
+  /* Las etiquetas .oculto se colocan dentro de la fila para que no ensanchen Inicio. */
+  position: relative;
   display: flex;
   gap: 8px;
   margin: 0;

@@ -663,12 +663,51 @@ describe("retroceder dentro de la lista", () => {
 describe("canal que no arranca", () => {
   it("el plazo es de cada canal, también si se cambia mientras el anterior sigue cargando", async () => {
     await open()
-    wait(19_000)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(19_000)
+    })
     await show("b")
-    wait(2000)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
     expect(phase).toBe("loading")
-    wait(18_000)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(18_000)
+    })
     expect(phase).toBe("stalled")
+  })
+
+  it("mientras el empalme informa un anuncio al arrancar, muestra la espera y no lo da por colgado a los 20 s", async () => {
+    let adWait: number | null = 25
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        json: async () => ({
+          adWait,
+          filling: false,
+          offline: false,
+          qualities: [],
+          quality: "1920x1080@60",
+          segmentDuration: 2,
+        }),
+        ok: true,
+      })),
+    )
+    const { video } = await open()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    expect(phase).toBe("loading")
+    expect(current?.state.adWait).toBe(25)
+    adWait = 10
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(24_000)
+    })
+    expect(phase).toBe("loading")
+    expect(current?.state.adWait).toBe(10)
+    fire(video, "playing")
+    expect(phase).toBe("ready")
+    expect(current?.state.adWait).toBeNull()
   })
 })
 

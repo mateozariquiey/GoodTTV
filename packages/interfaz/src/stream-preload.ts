@@ -41,8 +41,16 @@ export const loadVisibleImage = (image: HTMLImageElement | null) => {
   return () => observer.unobserve(image)
 }
 
-// Al volver en Android se conserva el desplazamiento. Preparar las filas que se ven y, solo
-// al parar de desplazarse, hasta dos lotes más de las que hayan entrado y sigan a la vista.
+const BATCH_SIZE = 6
+const MAX_PREPARED = 24
+const BATCH_SPACING_MS = 1200
+const SCROLL_SETTLE_MS = 300
+// Por debajo de PREPARED_MS - REFRESH_BEFORE_MS (3,5 min) en twitch-source.ts para renovar
+// las sesiones visibles antes de que caduquen sin abrir nuevas ni pagar otro anuncio.
+const KEEPALIVE_MS = 210_000
+
+// Al volver en Android se conserva el desplazamiento. Prepara todos los directos a la vista
+// en lotes espaciados de seis (hasta 24) y los mantiene vivos mientras la página sea visible.
 export const useVisibleStreamTokens = (
   shown: boolean,
   listKey: number | string | undefined,
@@ -67,52 +75,84 @@ export const useVisibleStreamTokens = (
     const list = page.current
     const links = list.querySelectorAll("[data-live-login]")
     if (links.length === 0) return
-    const entered = new Set<Element>()
+    const inView = new Set<Element>()
     const prepared = new Set<string>()
-    let batches = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
+    let sentInitial = false
+    let scrollTimer: ReturnType<typeof setTimeout> | undefined
+    let batchTimer: ReturnType<typeof setTimeout> | undefined
+    let keepaliveTimer: ReturnType<typeof setInterval> | undefined
     let active = true
-    const prepare = () => {
-      timer = undefined
+
+    const clearBatch = () => {
+      if (batchTimer !== undefined) {
+        clearTimeout(batchTimer)
+        batchTimer = undefined
+      }
+    }
+
+    const hasPending = (): boolean => {
+      if (prepared.size >= MAX_PREPARED) return false
+      for (const link of links) {
+        if (!inView.has(link) || !list.contains(link)) continue
+        const login = link.getAttribute("data-live-login")
+        if (login && !prepared.has(login)) return true
+      }
+      return false
+    }
+
+    const flush = () => {
+      scrollTimer = undefined
+      clearBatch()
       if (!active || document.visibilityState !== "visible") return
-      // En una red limitada solo se conserva el lote inicial de Inicio o Categorías.
-      if ((sidebar || batches > 0) && constrainedConnection()) return stop()
+      const limited = constrainedConnection()
+      // En una red limitada solo se conserva el primer lote de Inicio o Categorías; nada en la columna.
+      if (limited && (sidebar || sentInitial)) return stop()
       const logins: string[] = []
       for (const link of links) {
-        if (!entered.has(link) || !list.contains(link)) continue
+        if (prepared.size >= MAX_PREPARED) break
+        if (!inView.has(link) || !list.contains(link)) continue
         const login = link.getAttribute("data-live-login")
         if (!login || prepared.has(login)) continue
         prepared.add(login)
         logins.push(login)
-        if (logins.length === 6) break
+        if (logins.length === BATCH_SIZE) break
       }
-      entered.clear()
       if (logins.length === 0) return
       preload(logins)
-      batches++
-      if (sidebar || batches === 3 || constrainedConnection()) stop()
+      sentInitial = true
+      if (limited) return stop()
+      if (hasPending()) batchTimer = setTimeout(flush, BATCH_SPACING_MS)
     }
+
     const observer = new IntersectionObserver((entries) => {
       if (!active) return
       for (const entry of entries) {
-        if (entry.isIntersecting) entered.add(entry.target)
-        else entered.delete(entry.target)
+        if (entry.isIntersecting) inView.add(entry.target)
+        else inView.delete(entry.target)
       }
-      if (batches === 0 && timer === undefined) prepare()
+      if (!sentInitial && scrollTimer === undefined) flush()
     })
     // En Android se desplaza la propia pantalla y en la extensión su contenedor. Puede seguir
     // moviéndose sin cruzar el borde de otra fila, por eso medimos la pausa con scroll.
     const onScroll = (event: Event) => {
       if (!(event.target instanceof Element) || !event.target.contains(list)) return
-      clearTimeout(timer)
-      timer = setTimeout(prepare, 300)
+      clearTimeout(scrollTimer)
+      clearBatch()
+      scrollTimer = setTimeout(flush, SCROLL_SETTLE_MS)
     }
     const stop = () => {
       active = false
-      clearTimeout(timer)
+      clearTimeout(scrollTimer)
+      clearBatch()
+      if (keepaliveTimer !== undefined) clearInterval(keepaliveTimer)
       observer.disconnect()
       document.removeEventListener("scroll", onScroll, true)
     }
+    keepaliveTimer = setInterval(() => {
+      if (!active || document.visibilityState !== "visible" || constrainedConnection()) return
+      prepared.clear()
+      if (scrollTimer === undefined && batchTimer === undefined) flush()
+    }, KEEPALIVE_MS)
     document.addEventListener("scroll", onScroll, true)
     for (const link of links) observer.observe(link)
     return stop

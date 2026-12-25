@@ -420,12 +420,23 @@ export const createDirecto = ({
   }
 
   // Espera a que haya algo publicado (o a saber que el canal no emite) antes de responder: contesta en cuanto el
-  // empalme cambia, sin sondear.
-  const serveInfo = async (stream: Active, signal: AbortSignal | undefined): Promise<Response> => {
+  // empalme cambia, sin sondear. Con ?ahora=1 contesta al instante con el estado actual (p. ej. espera de anuncio).
+  const serveInfo = async (
+    stream: Active,
+    signal: AbortSignal | undefined,
+    immediate = false,
+  ): Promise<Response> => {
     const started = Date.now()
-    await waitReady(stream, () => stream.empalme.status().published > 0, signal)
+    if (!immediate) await waitReady(stream, () => stream.empalme.status().published > 0, signal)
     const status = stream.empalme.status()
-    log({ canal: stream.login, ev: "info", ms: Date.now() - started, publicados: status.published })
+    if (!immediate) {
+      log({
+        canal: stream.login,
+        ev: "info",
+        ms: Date.now() - started,
+        publicados: status.published,
+      })
+    }
     return reply(
       200,
       "application/json; charset=utf-8",
@@ -609,6 +620,20 @@ export const createDirecto = ({
       }
       const stream = ensure(login, null, mode, validVisit, quality)
       return servePlaylist(stream, query, request.signal, quality)
+    }
+    if (resource === "info" && query.get("ahora") === "1") {
+      const existing =
+        active !== undefined &&
+        active.login === login &&
+        (validVisit === null || active.visit === null || active.visit === validVisit)
+          ? active
+          : outgoing !== undefined &&
+              outgoing.login === login &&
+              (validVisit === null || outgoing.visit === null || outgoing.visit === validVisit)
+            ? outgoing
+            : undefined
+      if (existing === undefined) return Promise.resolve(reply(404, TEXT))
+      return serveInfo(existing, request.signal, true)
     }
     const stream = ensure(login, quality, mode, validVisit)
     return resource === "info"

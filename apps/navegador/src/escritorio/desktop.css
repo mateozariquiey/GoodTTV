@@ -1185,6 +1185,11 @@ kbd {
   background: rgb(0 0 0 / 0.6);
 }
 
+.stage__notice--loading,
+.grid-cell__notice--loading {
+  background: transparent;
+}
+
 .stage__notice p {
   margin: 0;
   font-size: 16px;
@@ -1205,6 +1210,10 @@ kbd {
   border: 3px solid rgb(255 255 255 / 0.2);
   border-top-color: #fff;
   animation: spin 0.9s linear infinite;
+}
+
+.spinner--inline {
+  position: static;
 }
 
 @keyframes spin {

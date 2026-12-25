@@ -22,6 +22,7 @@ export type EstadoMedia3 = {
   // reconectando y sin-red: ha fallado y la app lo vuelve a intentar sola (Reproductor.fallo), hasta que vuelva o dé error.
   readonly fase: "cargando" | "reproduciendo" | "reconectando" | "sin-red" | "sin-directo" | "error"
   readonly esperando: boolean // le faltan datos para seguir
+  readonly esperaAnuncio: number | null // segundos restantes de un anuncio al arrancar (0 si no se sabe)
   readonly pausado: boolean
   readonly calidad: string | null // como la nombra Twitch: 1080p60
   // DVR-1: va por detrás de donde iba antes de retroceder o pausar (con «Ir al directo» se vuelve).
@@ -39,6 +40,7 @@ export type EstadoMedia3 = {
 
 type Evento = EstadoMedia3 & {
   readonly canal?: string
+  readonly esperaAnuncio?: number | null
   readonly latencia: number | null
   readonly atras: number // s que caben hacia atrás en la lista del empalme
   readonly pausadoDesde: number | null
@@ -48,6 +50,7 @@ type Evento = EstadoMedia3 & {
 
 const CARGANDO: EstadoMedia3 = {
   calidad: null,
+  esperaAnuncio: null,
   esperando: false,
   fase: "cargando",
   pausa: null,
@@ -58,6 +61,7 @@ const CARGANDO: EstadoMedia3 = {
 const igual = (a: EstadoMedia3, b: EstadoMedia3): boolean =>
   a.fase === b.fase &&
   a.esperando === b.esperando &&
+  a.esperaAnuncio === b.esperaAnuncio &&
   a.pausado === b.pausado &&
   a.calidad === b.calidad &&
   a.retrocedido === b.retrocedido &&
@@ -259,6 +263,7 @@ export const useMedia3 = (
       const nuevo: EstadoMedia3 = {
         // Twitch llama «1080p60 (source)» a la original: basta con «1080p60».
         calidad: detalle.calidad?.replace(/\s*\(.*\)$/, "") ?? null,
+        esperaAnuncio: typeof detalle.esperaAnuncio === "number" ? detalle.esperaAnuncio : null,
         esperando: detalle.esperando,
         fase: detalle.fase,
         pausa:

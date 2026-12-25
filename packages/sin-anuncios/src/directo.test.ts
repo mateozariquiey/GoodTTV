@@ -13,6 +13,7 @@ class FakeEmpalme implements DirectoEmpalme {
     qualities: [],
     quality: null,
     vodFills: 0,
+    adWait: null,
   }
   text: string | null = null
   stopped = false
@@ -361,6 +362,23 @@ describe("createDirecto", () => {
     empalme.text = null
     empalme.status_ = { ...empalme.status_, offline: true }
     expect((await directo.handle(url("/stream/canal/live.m3u8"))).status).toBe(404)
+  })
+
+  it("/info?ahora=1 responde al instante sin esperar ni recrear el empalme", async () => {
+    const { directo, empalmes } = open()
+    expect((await directo.handle(url("/stream/canal/info?ahora=1"))).status).toBe(404)
+    expect(empalmes).toHaveLength(0)
+
+    await directo.handle(url("/stream/canal/live.m3u8?visita=a1"))
+    const empalme = empalmes[0]
+    if (empalme === undefined) throw new Error("sin empalme")
+    empalme.status_ = { ...empalme.status_, adWait: 12 }
+
+    const res = await directo.handle(url("/stream/canal/info?visita=a1&ahora=1"))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ adWait: 12, published: 0 })
+    expect(empalmes).toHaveLength(1)
+    expect((await directo.handle(url("/stream/canal/info?visita=otra&ahora=1"))).status).toBe(404)
   })
 
   it("precalentar abre otro empalme sin parar el que suena, y al abrir ese canal pasa a activo", async () => {

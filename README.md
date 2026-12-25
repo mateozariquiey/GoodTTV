@@ -11,13 +11,33 @@ that removes the ads, the account and the chat.
 
 | App | For | Status |
 | --- | --- | --- |
-| [Browser](#browser) (`apps/navegador`) | Chrome, Chromium, Firefox and Zen, with mouse and keyboard | 0.8.0 |
-| [Android](#android) (`apps/android`) | Phones with Android 13 or later | 0.8.0, experimental |
-| [TV](#tv) (`apps/tv`) | A Linux mini PC connected to the TV, with a remote | 0.8.0, no longer tested on a real TV and not getting new features for now |
+| [Browser](#browser) (`apps/navegador`) | Chrome, Chromium, Firefox and Zen, with mouse and keyboard | 0.8.1 |
+| [Android](#android) (`apps/android`) | Phones with Android 13 or later | 0.8.1, experimental |
+| [TV](#tv) (`apps/tv`) | A Linux mini PC connected to the TV, with a remote | 0.8.1, no longer tested on a real TV and not getting new features for now |
 
 All three come in English and Spanish: they follow your system, and you can change it in the settings.
 
 ![Extension: a channel with its controls on top of the video, its card and chat; on the left, followed channels that are live](docs/media/escritorio-canal.jpg)
+
+## New in 0.8.1
+
+- **Much faster starts on channels with opening ads.** In the browser and on Android, prepared live
+  sessions stay warm with lightweight playlist checks and renew cleanly before expiring, and their
+  cache is separated from backup sessions so browsing channels no longer evicts them. Up to 24
+  visible cards and the full sidebar stay prepared in spaced batches while the page is in view.
+- **Escaping long mid-roll ad breaks at startup.** When opening a channel without a public
+  recording during a 60 to 180 second ad pod, GoodTTV rotates backup sessions every 10 seconds
+  while keeping the shortest wait intact, and polls every 500 ms in the final seconds.
+- **Faster VOD-backed starts.** When all sessions hit an opening ad on a channel with a public
+  recording, GoodTTV fetches the recording playlist in parallel, warms its CDN connection and
+  starts preparing it on hover once the primary session reports an ad.
+- **Honest waiting notices and Android resilience.** During an unavoidable opening ad without a
+  recording, both the browser extension and Android show the remaining ad wait instead of a false
+  "Twitch isn't responding." error at 20 seconds. Android also retries local 503 waits during long
+  ad breaks instead of restarting the player, and keeps its prepared cache when reconnecting.
+- **Android Home scrolling fix.** Swiping sideways over live streams on Home no longer shifts the
+  whole screen: only the Continue Watching row scrolls horizontally.
+- The TV app carries the same version number with no new features.
 
 ## New in 0.8.0
 
@@ -173,11 +193,11 @@ Firefox.
 
 **Install:** it is not in the stores. Download it from the
 [releases](https://github.com/mateozariquiey/GoodTTV/releases).
-- **Zen** (and Firefox Developer Edition or Nightly), with `goodttv-0.8.0.xpi`: in `about:config`, set
+- **Zen** (and Firefox Developer Edition or Nightly), with `goodttv-0.8.1.xpi`: in `about:config`, set
   `xpinstall.signatures.required` to `false`. Then, in `about:addons`, gear menu → "Install Add-on From File…".
 - **Firefox:** it only accepts unsigned add-ons temporarily: `about:debugging` → "This Firefox" → "Load Temporary
   Add-on…" and the `.xpi`. It is removed when Firefox closes.
-- **Chrome and Chromium,** on Windows too, with `goodttv-0.8.0-chrome.zip`:
+- **Chrome and Chromium,** on Windows too, with `goodttv-0.8.1-chrome.zip`:
   1. Unzip it into a folder you will keep.
   2. In `chrome://extensions`, turn on "Developer mode" (top right).
   3. Click "Load unpacked" and choose that folder.
@@ -206,11 +226,11 @@ app turns it into picture-in-picture.
 It has been tested on one phone only (a Galaxy S25 Ultra with Android 17). Whether chat stays in step with the picture
 has been checked by eye, not measured.
 
-**Install** (Android 13 or later): download `GoodTTV-0.8.0.apk` from the
-[0.8.0 release](https://github.com/mateozariquiey/GoodTTV/releases/tag/v0.8.0) on the phone and open it. Android will ask you to allow
+**Install** (Android 13 or later): download `GoodTTV-0.8.1.apk` from the
+[0.8.1 release](https://github.com/mateozariquiey/GoodTTV/releases/tag/v0.8.1) on the phone and open it. Android will ask you to allow
 installing apps from the browser or the file manager, and Play Protect may warn that it does not know the developer.
 New versions install over the old one and keep your account, because they are signed with the same key. From a
-computer, `adb install -r GoodTTV-0.8.0.apk` does the same. The signing certificate's SHA-256 fingerprint is
+computer, `adb install -r GoodTTV-0.8.1.apk` does the same. The signing certificate's SHA-256 fingerprint is
 `38:CF:EA:F9:1C:2F:8C:C4:B8:35:27:11:BD:77:7F:56:0E:A8:D5:4F:87:37:C4:91:6C:B6:BA:C8:27:32:5A:D6` (`apksigner verify --print-certs` shows it).
 
 To build it you need the Android SDK and JDK 21: see [apps/android/README.md](apps/android/README.md) (in Spanish).
@@ -255,7 +275,7 @@ x86_64) and run it; it starts full screen and needs `libfuse2`. To build it:
 ```bash
 bun install --frozen-lockfile
 bun run build && bun run start   # in a window, for testing
-bun run package:appimage         # apps/tv/dist/GoodTTV-0.8.0-x86_64.AppImage
+bun run package:appimage         # apps/tv/dist/GoodTTV-0.8.1-x86_64.AppImage
 ```
 
 ## The code

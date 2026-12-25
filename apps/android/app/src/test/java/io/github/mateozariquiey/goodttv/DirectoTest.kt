@@ -1,5 +1,6 @@
 package io.github.mateozariquiey.goodttv
 
+import androidx.media3.common.C
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -110,5 +111,20 @@ class DirectoTest {
         assertEquals(24_000L, margenDirecto("sin-paradas", false, 2000))
         assertEquals(24_000L, margenDirecto("sin-paradas", true, 2000))
         assertEquals(25_000L, margenDirecto("sin-paradas", false, 10_000))
+    }
+
+    @Test fun laPoliticaDeCargaReintentaEl503LocalYConservaElLimiteEnLoDemas() {
+        assertEquals(ESPERA_503_LOCAL_MS, reintentoCargaDirecto(HOST, 503, 1, 1000L, 3))
+        assertEquals(
+            ESPERA_503_LOCAL_MS,
+            reintentoCargaDirecto(HOST, 503, MAX_REINTENTOS_503_LOCAL, 5000L, 3),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            reintentoCargaDirecto(HOST, 503, MAX_REINTENTOS_503_LOCAL + 1, 5000L, 3),
+        )
+        assertEquals(C.TIME_UNSET, reintentoCargaDirecto(HOST, 404, 1, C.TIME_UNSET, 3))
+        assertEquals(1000L, reintentoCargaDirecto("video-weaver.jtvnw.net", 503, 1, 1000L, 3))
+        assertEquals(C.TIME_UNSET, reintentoCargaDirecto("video-weaver.jtvnw.net", 503, 4, 3000L, 3))
     }
 }

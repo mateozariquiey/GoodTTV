@@ -21,6 +21,7 @@ const fakeEmpalme = (channel: string, vod: string | null = null): DirectoEmpalme
     qualities: [],
     quality: null,
     vodFills: 0,
+    adWait: null,
   }),
   stop: vi.fn(),
   waitFor: async () => undefined,

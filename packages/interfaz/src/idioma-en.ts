@@ -228,6 +228,8 @@ export const EN = {
   "Se ha cortado. Volviendo a conectar…": "It got cut off. Reconnecting…",
   "No se pudo preparar el directo sin anuncios.": "Couldn't set up the ad-free stream.",
   "Twitch no responde.": "Twitch isn't responding.",
+  "Twitch está poniendo un anuncio, quedan unos {n} s": "Twitch is running an ad, about {n} s left",
+  "Esperando a que termine el anuncio de Twitch…": "Waiting for the Twitch ad to finish…",
   "El navegador no ha dejado empezar la reproducción.": "The browser didn't let playback start.",
   "Imagen en imagen": "Picture in picture",
   "Volver a ver el vídeo aquí": "Watch the video here again",

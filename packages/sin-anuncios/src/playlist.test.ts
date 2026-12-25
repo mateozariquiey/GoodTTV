@@ -108,3 +108,46 @@ describe("LIVE-SEQUENCE", () => {
     expect(parseMedia(list("#EXT-X-TWITCH-LIVE-SEQUENCE:5", ...ads(2))).liveSequence).toBe(5)
   })
 })
+
+describe("metadatos de anuncio (adBreak)", () => {
+  it("calcula el tiempo restante de un preroll simple a partir de PDT", () => {
+    const text = [
+      "#EXTM3U",
+      "#EXT-X-TARGETDURATION:2",
+      '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2026-12-25T10:00:00.000Z",DURATION=15.235,X-TV-TWITCH-AD-ROLL-TYPE="PREROLL",X-TV-TWITCH-AD-POD-LENGTH="1",X-TV-TWITCH-AD-POD-POSITION="0",X-TV-TWITCH-AD-POD-FILLED-DURATION="15"',
+      "#EXT-X-PROGRAM-DATE-TIME:2026-12-25T10:00:10.000Z",
+      "#EXTINF:2.000,Amazon|1",
+      "https://x/ad1.ts",
+    ].join("\n")
+    const parsed = parseMedia(text)
+    expect(parsed.adBreak?.rollType).toBe("PREROLL")
+    expect(parsed.adBreak?.podLength).toBe(1)
+    expect(parsed.adBreak?.remainingS).toBeCloseTo(3.235, 2)
+  })
+
+  it("calcula el tiempo total restante en un bloque largo MIDROLL de varios anuncios", () => {
+    const text = [
+      "#EXTM3U",
+      "#EXT-X-TARGETDURATION:2",
+      '#EXT-X-DATERANGE:ID="stitched-ad-2",CLASS="twitch-stitched-ad",START-DATE="2026-12-25T10:00:00.000Z",DURATION=30.000,X-TV-TWITCH-AD-ROLL-TYPE="MIDROLL",X-TV-TWITCH-AD-POD-LENGTH="6",X-TV-TWITCH-AD-POD-POSITION="0",X-TV-TWITCH-AD-POD-FILLED-DURATION="180"',
+      "#EXT-X-PROGRAM-DATE-TIME:2026-12-25T10:00:04.000Z",
+      "#EXTINF:2.000,Amazon|1",
+      "https://x/ad1.ts",
+    ].join("\n")
+    const parsed = parseMedia(text)
+    expect(parsed.adBreak?.rollType).toBe("MIDROLL")
+    expect(parsed.adBreak?.podLength).toBe(6)
+    expect(parsed.adBreak?.remainingS).toBeCloseTo(174, 1)
+  })
+
+  it("devuelve adBreak null cuando el último fragmento ya es en directo", () => {
+    const text = [
+      "#EXTM3U",
+      '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2026-12-25T10:00:00.000Z",DURATION=15.000,X-TV-TWITCH-AD-ROLL-TYPE="PREROLL"',
+      "#EXT-X-PROGRAM-DATE-TIME:2026-12-25T10:00:16.000Z",
+      "#EXTINF:2.000,live",
+      "https://x/live.ts",
+    ].join("\n")
+    expect(parseMedia(text).adBreak).toBeNull()
+  })
+})

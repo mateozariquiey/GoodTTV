@@ -568,6 +568,18 @@ const Aviso = ({
   readonly showControls: boolean
 }) => {
   const { fase } = estado
+  if (fase === "cargando" && estado.esperaAnuncio !== null) {
+    return (
+      <div className="escenario__aviso" role="status">
+        <div aria-hidden="true" className="girando girando--centro" />
+        <p>
+          {estado.esperaAnuncio > 0
+            ? t("Twitch está poniendo un anuncio, quedan unos {n} s", { n: estado.esperaAnuncio })
+            : t("Esperando a que termine el anuncio de Twitch…")}
+        </p>
+      </div>
+    )
+  }
   if (
     fase === "cargando" ||
     (fase === "reproduciendo" && estado.esperando && !estado.pausado && !showControls)

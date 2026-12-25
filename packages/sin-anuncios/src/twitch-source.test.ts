@@ -3,6 +3,7 @@ import {
   HttpError,
   NotLiveError,
   openVariant,
+  playlistDelayIncrease,
   prefetchTokens,
   preparedVariant,
   prepareStreams,
@@ -479,6 +480,153 @@ https://v.example/baja.m3u8`,
     expect(preparedVariant("uno", null, red)).toBeDefined()
     vi.advanceTimersByTime(1)
     expect(preparedVariant("uno", null, red)).toBeUndefined()
+  })
+
+  it("renueva una sesión preparada a los cuatro minutos con una sola lista de medios si da directo", async () => {
+    vi.useFakeTimers()
+    const rutas: string[] = []
+    const { red, consultas } = redDeTokens({
+      usher: (url) => {
+        rutas.push(url.pathname)
+        if (url.hostname === "v.example") {
+          return new Response(
+            `#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:${new Date().toISOString()}\n#EXTINF:2,live\nseg.ts`,
+          )
+        }
+        return maestra()
+      },
+    })
+    await prepareStreams(["uno"], red)
+    expect(consultas).toEqual([["uno"]])
+    expect(rutas).toEqual(["/api/channel/hls/uno.m3u8", "/480p.m3u8"])
+
+    // A los 3 min todavía queda más de 90 s: no vuelve a consultar nada.
+    vi.advanceTimersByTime(180_000)
+    await prepareStreams(["uno"], red)
+    expect(rutas).toHaveLength(2)
+
+    // A los 4 min (quedan 60 s <= 90 s): consulta solo la lista de medios, sin nuevo token ni maestra.
+    vi.advanceTimersByTime(60_000)
+    await prepareStreams(["uno"], red)
+    expect(consultas).toEqual([["uno"]])
+    expect(rutas).toEqual(["/api/channel/hls/uno.m3u8", "/480p.m3u8", "/480p.m3u8"])
+
+    // La sesión sigue viva 4 min después de renovarla (minuto 8 en total).
+    vi.advanceTimersByTime(240_000)
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/480p.m3u8")
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("marca la sesión como no lista si la renovación encuentra un midroll o el final de la emisión", async () => {
+    vi.useFakeTimers()
+    let respuesta = "#EXTM3U\n#EXTINF:2,live\nseg.ts"
+    const { red } = redDeTokens({
+      usher: (url) => (url.hostname === "v.example" ? new Response(respuesta) : maestra()),
+    })
+    await prepareStreams(["uno", "dos"], red)
+    vi.advanceTimersByTime(240_000)
+
+    respuesta = "#EXTM3U\n#EXTINF:2,Amazon|midroll\nad.ts"
+    await prepareStreams(["uno"], red)
+    expect(preparedVariant("uno", null, red)).toBeUndefined()
+
+    respuesta = "#EXTM3U\n#EXTINF:2,live\nseg.ts\n#EXT-X-ENDLIST"
+    await prepareStreams(["dos"], red)
+    expect(preparedVariant("dos", null, red)).toBeUndefined()
+  })
+
+  it("rota la sesión antes de caducar el token sin soltar la vieja mientras la nueva pasa su anuncio", async () => {
+    vi.useFakeTimers()
+    let generacion = 0
+    let listaNueva = "#EXTM3U\n#EXTINF:2,Amazon|preroll\nad.ts"
+    const { red, consultas } = redDeTokens({
+      usher: (url) => {
+        if (url.hostname === "v.example") {
+          return new Response(
+            url.pathname === "/v1.m3u8" ? "#EXTM3U\n#EXTINF:2,live\nseg.ts" : listaNueva,
+          )
+        }
+        generacion++
+        return new Response(
+          `#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=852x480\nhttps://v.example/v${generacion}.m3u8`,
+        )
+      },
+    })
+    await prepareStreams(["uno"], red)
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/v1.m3u8")
+
+    // Mantener viva a los 4, 8 y 12 min; el token caduca en caché a los 15 min.
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(240_000)
+      await prepareStreams(["uno"], red)
+    }
+    expect(consultas).toHaveLength(1)
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/v1.m3u8")
+
+    // A los 13,5 min (quedan 90 s para caducar el token): abre v2 en segundo plano.
+    vi.advanceTimersByTime(90_000)
+    await prepareStreams(["uno"], red)
+    expect(consultas).toHaveLength(2)
+    // Como v2 entró con anuncio, durante 25 s sigue sirviendo v1 (limpia).
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/v1.m3u8")
+
+    // Pasados 25 s, v2 ya ha cumplido su anuncio y toma el relevo sin hueco.
+    vi.advanceTimersByTime(25_000)
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/v2.m3u8")
+
+    // Si la rotación entra ya limpia (sin anuncio), sustituye al momento.
+    listaNueva = "#EXTM3U\n#EXTINF:2,live\nseg.ts"
+    vi.advanceTimersByTime(13.5 * 60_000)
+    await prepareStreams(["uno"], red)
+    expect(preparedVariant("uno", null, red)?.url).toBe("https://v.example/v3.m3u8")
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("los respaldos de muchos canales no expulsan de caché las sesiones principales preparadas", async () => {
+    const { red, abrir } = redDeTokens({
+      usher: (url) =>
+        url.hostname === "v.example" ? new Response("#EXTM3U\n#EXTINF:2,live\nseg.ts") : maestra(),
+    })
+    const preparados = ["p1", "p2", "p3", "p4", "p5", "p6"]
+    await prepareStreams(preparados, red)
+    // Abrir 16 canales con sus tres respaldos (48 entradas de respaldo + 16 principales = 64).
+    for (let i = 0; i < 16; i++) {
+      const canal = `otro${i}`
+      await abrir(canal)
+      await abrir(canal, "embed")
+      await abrir(canal, "site")
+      await abrir(canal, "popout")
+    }
+    for (const canal of preparados) {
+      expect(preparedVariant(canal, null, red)).toBeDefined()
+    }
+  })
+
+  it("no guarda la hora de un anuncio de entrada como retraso base del directo", async () => {
+    vi.useFakeTimers()
+    const { red } = redDeTokens({
+      usher: (url) => {
+        if (url.hostname === "v.example") {
+          return new Response(
+            `#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:${new Date().toISOString()}\n#EXTINF:2,Amazon|preroll\nad.ts`,
+          )
+        }
+        return maestra()
+      },
+    })
+    await prepareStreams(["retrasado"], red)
+    const variant = preparedVariant("retrasado", null, red)
+    if (variant === undefined) throw new Error("sin variante")
+    // Al terminar el anuncio, el directo llega con 35 s de retraso propio del emisor:
+    // no debe parecer un aumento de retraso de 35 s sobre el anuncio.
+    vi.advanceTimersByTime(20_000)
+    const pdtDirecto = new Date(Date.now() - 35_000).toISOString()
+    expect(
+      playlistDelayIncrease(
+        variant,
+        `#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:${pdtDirecto}\n#EXTINF:2,live\nseg.ts`,
+      ),
+    ).toBe(0)
   })
 })
 

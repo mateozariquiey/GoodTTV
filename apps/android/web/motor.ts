@@ -36,9 +36,10 @@ const precargarEnApp = (url: string, map: string | null): undefined => {
     }).catch(() => undefined)
   }
 }
+const redNativa = createRedNativa(nativeFetch, location.origin)
 const nuevoDirecto = () =>
   createDirecto({
-    fetch: createRedNativa(nativeFetch, location.origin),
+    fetch: redNativa,
     log: registro ? (event) => enviar({ registro: safeEmpalmeEvent(event) }) : () => undefined,
     onPrefetchSegment: precargarEnApp,
     startAtKeyframe: true,

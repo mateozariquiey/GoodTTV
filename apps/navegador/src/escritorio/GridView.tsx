@@ -83,7 +83,7 @@ const Cell = ({
     silent: !active,
   })
   const { applySound, latency, play, retry, seekBy, state, toggle } = player
-  const { blocked, phase, playing, stuck } = state
+  const { adWait, blocked, phase, playing, stuck } = state
   useEffect(() => {
     applySound(active ? sound : { ...sound, muted: true })
   }, [active, applySound, sound])
@@ -141,7 +141,18 @@ const Cell = ({
         type="button"
       />
       {shown === "loading" ? (
-        <div aria-label={t("Cargando")} className="spinner" role="status" />
+        adWait === null ? (
+          <div aria-label={t("Cargando")} className="spinner" role="status" />
+        ) : (
+          <div className="grid-cell__notice grid-cell__notice--loading" role="status">
+            <div aria-hidden="true" className="spinner spinner--inline" />
+            <p>
+              {adWait > 0
+                ? t("Twitch está poniendo un anuncio, quedan unos {n} s", { n: adWait })
+                : t("Esperando a que termine el anuncio de Twitch…")}
+            </p>
+          </div>
+        )
       ) : shown === "offline" || shown === "error" || shown === "stalled" ? (
         <div className="grid-cell__notice" role="alert">
           <p>

@@ -15,6 +15,8 @@ import { chooseVolume, chosenVolume, type Volume } from "./volume"
 export type PlayerPhase = "loading" | "ready" | "offline" | "error" | "stalled"
 
 export type PlayerState = {
+  // Arranque retenido por un anuncio de Twitch (segundos restantes aproximados, 0 si se desconoce, o null).
+  readonly adWait: number | null
   // El navegador no ha dejado arrancar el vídeo (autoplay): hace falta pulsar Reproducir.
   readonly blocked: boolean
   readonly muted: boolean
@@ -29,6 +31,7 @@ export type PlayerState = {
 }
 
 const INITIAL: PlayerState = {
+  adWait: null,
   blocked: false,
   muted: false,
   phase: "loading",
@@ -39,6 +42,7 @@ const INITIAL: PlayerState = {
 }
 
 const STALL_MS = 20_000
+const AD_CHECK_MS = 2000
 const END_WATCH_MS = 5000
 // Margen hasta el final de la lista, en fragmentos del directo. Con la carga progresiva, el último (PREFETCH, que se
 // descarga mientras se codifica) se añade a medida que llega: con 2,5 quedan 1-2 s de búfer.
@@ -68,6 +72,7 @@ const SEEK_SNAP_S = 1
 const SEEK_SNAP_AFTER_S = 0.1
 
 type StreamInfo = {
+  readonly adWait?: number | null
   readonly filling: boolean
   readonly offline: boolean
   readonly qualities: readonly { readonly id: string; readonly label: string }[]
@@ -107,10 +112,12 @@ const readInfo = async (
   visit: string,
   hueco: number,
   signal: AbortSignal,
+  extra: Readonly<Record<string, string>> = {},
 ): Promise<StreamInfo> => {
-  const response = await fetch(`/stream/${login}/info${streamQuery(quality, mode, visit, hueco)}`, {
-    signal,
-  })
+  const response = await fetch(
+    `/stream/${login}/info${streamQuery(quality, mode, visit, hueco, extra)}`,
+    { signal },
+  )
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   return (await response.json()) as StreamInfo
 }
@@ -282,13 +289,59 @@ export const useHlsPlayer = (
     setState({ ...INITIAL, muted: sound.muted })
     setRewound(false)
     setPictureInPicture(false) // un <video> nuevo: el de antes, si estaba en imagen en imagen, ya no está
-    // Un canal que nunca arranca se informa en vez de girar para siempre. El plazo es de cada visita: con otro canal
-    // que también carga, la fase no cambia y un efecto aparte seguiría con el plazo del anterior.
-    const stall = setTimeout(() => {
-      visit.owner.setState((current) =>
-        current.phase === "loading" ? { ...current, phase: "stalled" } : current,
-      )
-    }, STALL_MS)
+    // Un canal que nunca arranca se informa en vez de girar para siempre. Mientras el empalme confirma un anuncio
+    // inicial sin VOD, se muestra la espera real en lugar de darlo por colgado a los 20 s.
+    let stallSince = performance.now()
+    let checkingAd = false
+    const loadingWatch = setInterval(() => {
+      if (!active || over || everPlayed) {
+        clearInterval(loadingWatch)
+        return
+      }
+      const markStalled = (): void => {
+        if (performance.now() - stallSince < STALL_MS) return
+        visit.owner.setState((current) =>
+          current.phase === "loading" ? { ...current, adWait: null, phase: "stalled" } : current,
+        )
+      }
+      if (checkingAd) {
+        markStalled()
+        return
+      }
+      checkingAd = true
+      readInfo(channel, quality, mode, visitId, hueco, abort.signal, { ahora: "1" })
+        .then((info) => {
+          checkingAd = false
+          if (!active || over || everPlayed) return
+          if (info.offline) {
+            stopWatchingCell?.()
+            hls?.destroy()
+            finish("offline")
+            return
+          }
+          const adWait = typeof info.adWait === "number" ? info.adWait : null
+          if (adWait !== null) {
+            stallSince = performance.now()
+            visit.owner.setState((current) =>
+              current.phase === "loading" && current.adWait !== adWait
+                ? { ...current, adWait }
+                : current,
+            )
+            return
+          }
+          visit.owner.setState((current) =>
+            current.phase === "loading" && current.adWait !== null
+              ? { ...current, adWait: null }
+              : current,
+          )
+          markStalled()
+        })
+        .catch(() => {
+          checkingAd = false
+          if (!active || over || everPlayed) return
+          markStalled()
+        })
+    }, AD_CHECK_MS)
     userPaused.current = false
     if (!inCell) void window.api.player.setWatching(true)
     const video = document.createElement("video")
@@ -307,7 +360,7 @@ export const useHlsPlayer = (
       destroy: () => {
         active = false
         abort.abort()
-        clearTimeout(stall)
+        clearInterval(loadingWatch)
         if (catchup !== undefined) clearInterval(catchup)
         if (endWatch !== undefined) clearInterval(endWatch)
         visit.owner.seeker.current = null
@@ -340,7 +393,8 @@ export const useHlsPlayer = (
     let over = false
     const finish = (phase: "error" | "offline"): void => {
       over = true
-      visit.owner.patch({ phase, playing: false, stuck: false })
+      clearInterval(loadingWatch)
+      visit.owner.patch({ adWait: null, phase, playing: false, stuck: false })
     }
     // Lo reproducido de verdad desde la última vez que se miró, sin los saltos (playedMeter, en stuck.ts): un vídeo
     // parado que salta al directo no pasa por uno que reproduce, y volver a ver un tramo ya visto sí cuenta.
@@ -368,7 +422,8 @@ export const useHlsPlayer = (
     video.addEventListener("playing", () => {
       if (!active || over) return
       everPlayed = true
-      visit.owner.patch({ blocked: false, phase: "ready", playing: true })
+      clearInterval(loadingWatch)
+      visit.owner.patch({ adWait: null, blocked: false, phase: "ready", playing: true })
     })
     video.addEventListener("pause", () => active && visit.owner.patch({ playing: false }))
     video.addEventListener(

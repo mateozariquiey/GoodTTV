@@ -111,7 +111,7 @@ describe("precargar los directos a la vista", () => {
     return createElement(
       "div",
       { ref },
-      ...Array.from("xaabcdefghijklmnopqrstu", (login) =>
+      ...Array.from("xaabcdefghijklmnopqrstuvwxyz01", (login) =>
         createElement("a", { "data-live-login": login }),
       ),
     )
@@ -174,6 +174,33 @@ describe("precargar los directos a la vista", () => {
     expect(warmConnections).toHaveBeenCalledTimes(3)
   })
 
+  it("conserva las tarjetas visibles más allá de las seis primeras en lotes espaciados hasta 24", () => {
+    show(true)
+    // 27 canales visibles a la vez (sin repetir «x», que está al principio de la lista):
+    // se envían en 4 lotes de 6 espaciados (tope 24).
+    batches[0]?.("abcdefghijklmnopqrstuvwyz01")
+    expect(preload.mock.calls).toEqual([[Array.from("abcdef")]])
+    vi.advanceTimersByTime(1199)
+    expect(preload).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    expect(preload.mock.calls).toEqual([[Array.from("abcdef")], [Array.from("ghijkl")]])
+    vi.advanceTimersByTime(1200)
+    expect(preload.mock.calls).toEqual([
+      [Array.from("abcdef")],
+      [Array.from("ghijkl")],
+      [Array.from("mnopqr")],
+    ])
+    vi.advanceTimersByTime(1200)
+    expect(preload.mock.calls).toEqual([
+      [Array.from("abcdef")],
+      [Array.from("ghijkl")],
+      [Array.from("mnopqr")],
+      [Array.from("stuvwy")],
+    ])
+    vi.advanceTimersByTime(5000)
+    expect(preload).toHaveBeenCalledTimes(4)
+  })
+
   it.each(["pantalla", "contenedor"])("espera a que pare el desplazamiento de %s", (where) => {
     show(true)
     const list = main.querySelector("div")
@@ -200,26 +227,45 @@ describe("precargar los directos a la vista", () => {
     see("lmnopqrs")
     vi.advanceTimersByTime(300)
     scroll(scroller)
-    see("stu")
+    see("stuvwyz01")
     vi.advanceTimersByTime(300)
     expect(preload.mock.calls).toEqual([
       [Array.from("abcdef")],
       [Array.from("ijk")],
       [Array.from("lmnopq")],
+      [Array.from("stuvwy")],
     ])
   })
 
-  it("en la columna solo prepara seis a la vista y ninguno en una red limitada", () => {
+  it("en la columna prepara todos los visibles en lotes espaciados y ninguno en red limitada", () => {
     show(true, true)
-    batches[0]?.("abcdefg")
-    scroll()
-    batches[0]?.("hij")
-    vi.advanceTimersByTime(300)
+    batches[0]?.("abcdefghij")
+    expect(preload.mock.calls).toEqual([[Array.from("abcdef")]])
+    vi.advanceTimersByTime(1200)
+    expect(preload.mock.calls).toEqual([[Array.from("abcdef")], [Array.from("ghij")]])
     show(false, true)
     vi.stubGlobal("navigator", { connection: { saveData: true } })
     show(true, true)
-    batches[1]?.("hij")
+    batches[1]?.("klmn")
+    expect(preload).toHaveBeenCalledTimes(2)
+  })
+
+  it("renueva los directos visibles cada 3,5 min mientras la página está a la vista", () => {
+    show(true, true)
+    batches[0]?.("abcdefgh")
+    vi.advanceTimersByTime(1200)
+    expect(preload.mock.calls).toEqual([[Array.from("abcdef")], [Array.from("gh")]])
+    preload.mockClear()
+
+    // Antes de los 3,5 min no repite nada (ya pasaron 1200 ms del segundo lote).
+    vi.advanceTimersByTime(208_799)
+    expect(preload).not.toHaveBeenCalled()
+
+    // A los 3,5 min vuelve a enviar los visibles en lotes espaciados para renovar sus sesiones.
+    vi.advanceTimersByTime(1)
     expect(preload.mock.calls).toEqual([[Array.from("abcdef")]])
+    vi.advanceTimersByTime(1200)
+    expect(preload.mock.calls).toEqual([[Array.from("abcdef")], [Array.from("gh")]])
   })
 
   it("cancela el lote pendiente al ocultar la app o la lista", () => {

@@ -1251,15 +1251,16 @@ describe("arranque rápido y ABR en caliente", () => {
       await vi.advanceTimersByTimeAsync(estado === "en curso" ? 50 : 8000)
       expect(opened).toEqual(["site"])
       expect(video).toEqual([])
-      expect(consultasVod()).toHaveLength(0)
+      // Si la primaria ya devolvió anuncio al pasar el ratón, se adelanta la consulta del VOD (sin vídeo ni respaldos).
+      expect(consultasVod()).toHaveLength(estado === "anuncio" ? 1 : 0)
       empalme.prepareSegment()
       empalme.prepareSegment()
       await vi.advanceTimersByTimeAsync(250)
       expect(video).toHaveLength(estado === "anuncio" || estado === "lenta" ? 0 : 1)
       expect(opened).toEqual(["site"])
-      expect(consultasVod()).toHaveLength(0)
+      expect(consultasVod()).toHaveLength(estado === "anuncio" ? 1 : 0)
       empalme.newVisit()
-      // Si al pulsar ya conocemos la pausa, buscar la grabación a la vez que el otro directo.
+      // Si al pulsar ya conocemos la pausa, el VOD ya estaba pedido (sin duplicar la consulta).
       expect(consultasVod()).toHaveLength(estado === "anuncio" ? 1 : 0)
       await vi.advanceTimersByTimeAsync(250)
       expect(video).toHaveLength(1)
@@ -1562,5 +1563,345 @@ describe("arranque rápido y ABR en caliente", () => {
     ad = true
     await vi.advanceTimersByTimeAsync(2100)
     expect(opened).toEqual(["mobile_feed@android", "embed", "site"])
+  })
+})
+
+describe("pausas largas al arrancar y fin de anuncio rápido", () => {
+  const variant = {
+    bandwidth: 1_400_000,
+    fps: 30,
+    name: "480p30",
+    resolution: "852x480",
+    url: "https://v.example/480.m3u8",
+  }
+  const adPlaylist = (
+    startIso: string,
+    pdtIso: string,
+    duration: number,
+    roll: string,
+    podLength = 1,
+    podFilled = duration,
+  ): string =>
+    [
+      "#EXTM3U",
+      "#EXT-X-TARGETDURATION:2",
+      "#EXT-X-MEDIA-SEQUENCE:0",
+      `#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="${startIso}",DURATION=${duration},X-TV-TWITCH-AD-ROLL-TYPE="${roll}",X-TV-TWITCH-AD-POD-LENGTH="${podLength}",X-TV-TWITCH-AD-POD-POSITION="0",X-TV-TWITCH-AD-POD-FILLED-DURATION="${podFilled}"`,
+      `#EXT-X-PROGRAM-DATE-TIME:${pdtIso}`,
+      "#EXTINF:2.000,Amazon|1",
+      "https://x/ad.ts",
+    ].join("\n")
+
+  it("en un MIDROLL largo sin VOD rota un respaldo cada 10 s y conserva siempre la sesión con menos espera", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse("2026-12-25T10:00:00.000Z"))
+    const opens: string[] = []
+    const events: EmpalmeEvent[] = []
+    let embedOpens = 0
+    const empalme = new Empalme({
+      channel: "x",
+      log: (ev) => events.push(ev),
+      openSession: async (_ch, type) => {
+        opens.push(type)
+        if (type === "embed") embedOpens++
+        return {
+          ...variant,
+          broadcastId: "1",
+          expires: 9_999_999_999,
+          url: `https://v.example/${type}-${opens.length}.m3u8`,
+          variants: [variant],
+        }
+      },
+      fetchPlaylist: async (url) => {
+        const nowIso = new Date(Date.now() - 2000).toISOString()
+        // La segunda apertura de embed sale limpia y rescata el arranque.
+        if (url.includes("embed") && embedOpens >= 2) return playlist(100, 100, L(100, 104))
+        // mobile_feed tiene menos anuncio (60 s) que embed y site (180 s): debe conservarse.
+        if (url.includes("mobile_feed")) {
+          return adPlaylist("2026-12-25T10:00:00.000Z", nowIso, 30, "MIDROLL", 2, 60)
+        }
+        return adPlaylist("2026-12-25T10:00:00.000Z", nowIso, 30, "MIDROLL", 6, 180)
+      },
+      sources: ["mobile_feed@android", "embed", "site"],
+      vod: false,
+    })
+    created.push(empalme)
+    await empalme.start()
+    expect(opens).toEqual(["mobile_feed@android", "embed", "site"])
+
+    // Antes de los 10 s no reabre nada.
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(opens).toHaveLength(3)
+    expect(empalme.status().published).toBe(0)
+
+    // Al pasar los 10 s reabre embed (nunca mobile_feed, que es la que menos espera tiene) y publica directo.
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(opens).toEqual(["mobile_feed@android", "embed", "site", "embed"])
+    expect(events.some((e) => e.ev === "reabrir-pausa-larga" && e["type"] === "embed")).toBe(true)
+    expect(empalme.status().published).toBeGreaterThan(0)
+  })
+
+  it("no rota sesiones si alguna ya termina en menos de 20 s", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse("2026-12-25T10:00:00.000Z"))
+    const opens: string[] = []
+    const empalme = new Empalme({
+      channel: "x",
+      openSession: async (_ch, type) => {
+        opens.push(type)
+        return {
+          ...variant,
+          broadcastId: "1",
+          expires: 9_999_999_999,
+          url: `https://v.example/${type}.m3u8`,
+          variants: [variant],
+        }
+      },
+      fetchPlaylist: async () =>
+        adPlaylist(
+          "2026-12-25T10:00:00.000Z",
+          new Date(Date.now() - 2000).toISOString(),
+          15,
+          "PREROLL",
+          1,
+          15,
+        ),
+      sources: ["mobile_feed@android", "embed", "site"],
+      vod: false,
+    })
+    created.push(empalme)
+    await empalme.start()
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(opens).toEqual(["mobile_feed@android", "embed", "site"])
+  })
+
+  it("sondea cada 500 ms en los últimos segundos de un anuncio de entrada para publicar antes", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse("2026-12-25T10:00:00.000Z"))
+    let polls = 0
+    const empalme = new Empalme({
+      channel: "x",
+      openSession: async () => ({
+        ...variant,
+        broadcastId: "1",
+        expires: 9_999_999_999,
+        url: "https://v.example/site.m3u8",
+        variants: [variant],
+      }),
+      fetchPlaylist: async () => {
+        polls++
+        // Quedan 2 s de anuncio al inicio; a los 700 ms ya hay directo.
+        if (Date.now() >= Date.parse("2026-12-25T10:00:00.700Z")) {
+          return playlist(100, 100, L(100, 104))
+        }
+        return adPlaylist(
+          "2026-12-25T09:59:47.000Z",
+          "2026-12-25T09:59:58.000Z",
+          15,
+          "PREROLL",
+          1,
+          15,
+        )
+      },
+      sources: ["site"],
+      vod: false,
+    })
+    created.push(empalme)
+    await empalme.start()
+    expect(polls).toBe(1)
+    expect(empalme.status().published).toBe(0)
+    // Con el sondeo normal de 2000 ms no publicaría hasta t=2000 ms; con 500 ms publica antes de 1,1 s.
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(polls).toBeGreaterThanOrEqual(3)
+    expect(empalme.status().published).toBeGreaterThan(0)
+  })
+
+  it("status().adWait informa los segundos restantes del anuncio más corto y vuelve a null al publicar", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse("2026-12-25T10:00:00.000Z"))
+    let releaseLive = false
+    const empalme = new Empalme({
+      channel: "anuncio",
+      openSession: async (_channel, source) => ({
+        ...variant,
+        broadcastId: "1",
+        expires: 9_999_999_999,
+        url: `https://media.test/${source}.m3u8`,
+        variants: [{ ...variant, url: `https://media.test/${source}.m3u8` }],
+      }),
+      fetchPlaylist: async (url) => {
+        if (releaseLive) return playlist(100, 100, L(100, 104))
+        if (url.includes("site")) {
+          return adPlaylist(
+            "2026-12-25T09:59:45.000Z",
+            "2026-12-25T09:59:58.000Z",
+            90,
+            "MIDROLL",
+            3,
+            30,
+          )
+        }
+        return adPlaylist(
+          "2026-12-25T09:59:50.000Z",
+          "2026-12-25T09:59:58.000Z",
+          15,
+          "PREROLL",
+          1,
+          15,
+        )
+      },
+      sources: ["site", "embed"],
+      vod: false,
+    })
+    created.push(empalme)
+    await empalme.start()
+    // Entre ~75 s (site) y ~5 s (embed), informa el mínimo redondeado hacia arriba.
+    expect(empalme.status().adWait).toBe(5)
+    releaseLive = true
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(empalme.status().published).toBeGreaterThan(0)
+    expect(empalme.status().adWait).toBeNull()
+  })
+})
+
+describe("arranque rápido desde el VOD", () => {
+  const variant = {
+    bandwidth: 1_400_000,
+    fps: 30,
+    name: "480p30",
+    resolution: "852x480",
+    url: "https://v.example/480.m3u8",
+  }
+  const vodFetch = () => {
+    let mediaFetches = 0
+    const heads: string[] = []
+    const red: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (init?.method === "HEAD") {
+        heads.push(url.href)
+        return new Response(null)
+      }
+      if (url.hostname === "gql.twitch.tv") {
+        const { query } = JSON.parse(String(init?.body))
+        if (query.includes("videoPlaybackAccessToken")) {
+          return Response.json({
+            data: { videoPlaybackAccessToken: { signature: "s", value: "{}" } },
+          })
+        }
+        return Response.json({
+          data: {
+            user: {
+              stream: {
+                id: "b1",
+                archiveVideo: { id: "999", recordedAt: "2026-12-25T10:00:00.000Z" },
+              },
+            },
+          },
+        })
+      }
+      if (url.hostname === "usher.ttvnw.net") {
+        return new Response(
+          "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1400000,RESOLUTION=852x480\nhttps://vod.example/480/index-dvr.m3u8",
+        )
+      }
+      mediaFetches++
+      return new Response(
+        [
+          "#EXTM3U",
+          "#EXT-X-TARGETDURATION:10",
+          "#EXT-X-PROGRAM-DATE-TIME:2026-12-25T10:00:00.000Z",
+          "#EXTINF:10.000,",
+          "0.ts",
+          "#EXT-X-PROGRAM-DATE-TIME:2026-12-25T10:00:10.000Z",
+          "#EXTINF:10.000,",
+          "1.ts",
+        ].join("\n"),
+      )
+    }
+    return { heads, mediaFetches: () => mediaFetches, red }
+  }
+
+  it("encadena la lista del VOD en paralelo a los respaldos, calienta su host y no la pide dos veces", async () => {
+    let releaseBackup: () => void = () => undefined
+    const mock = vodFetch()
+    const empalme = new Empalme({
+      channel: "x",
+      deferVod: true,
+      fetch: mock.red,
+      fetchPlaylist: async () => playlist(0, null, A(4)),
+      openSession: async (_ch, type) => {
+        if (type !== "mobile_feed@android") {
+          await new Promise<void>((done) => {
+            releaseBackup = done
+          })
+        }
+        return { ...variant, broadcastId: "b1", expires: 9_999_999_999, variants: [variant] }
+      },
+      sources: ["mobile_feed@android", "embed"],
+      staggerBackups: true,
+      vod: true,
+    })
+    created.push(empalme)
+    await empalme.start()
+    // Mientras el respaldo aún está abriendo, el VOD ya se ha abierto, ha leído su lista y ha calentado su host.
+    await vi.waitFor(() => expect(mock.mediaFetches()).toBe(1))
+    expect(mock.heads).toEqual(["https://vod.example/480/0.ts"])
+    expect(empalme.status().published).toBe(0)
+
+    // Al terminar el respaldo también en anuncio, arranca del VOD reutilizando la lista recién leída (sin segunda petición).
+    releaseBackup()
+    await empalme.waitFor(1, 1000)
+    expect(mock.mediaFetches()).toBe(1)
+    expect(shape(empalme.publishedForTests)).toBe("V V")
+  })
+
+  it("al pasar el ratón adelanta el VOD solo si la primaria trae anuncio, sin publicar ni descargar vídeo", async () => {
+    const cleanMock = vodFetch()
+    const clean = new Empalme({
+      channel: "limpio",
+      deferVod: true,
+      fetch: cleanMock.red,
+      fetchPlaylist: async () => playlist(100, 100, L(100, 104)),
+      openSession: async () => ({
+        ...variant,
+        broadcastId: "b1",
+        expires: 9_999_999_999,
+        variants: [variant],
+      }),
+      sources: ["mobile_feed@android", "embed"],
+      staggerBackups: true,
+      vod: true,
+    })
+    created.push(clean)
+    await clean.start(true)
+    await tick()
+    expect(cleanMock.mediaFetches()).toBe(0)
+
+    const adMock = vodFetch()
+    const conAnuncio = new Empalme({
+      channel: "anuncio",
+      deferVod: true,
+      fetch: adMock.red,
+      fetchPlaylist: async () => playlist(0, null, A(4)),
+      openSession: async () => ({
+        ...variant,
+        broadcastId: "b1",
+        expires: 9_999_999_999,
+        variants: [variant],
+      }),
+      sources: ["mobile_feed@android", "embed"],
+      staggerBackups: true,
+      vod: true,
+    })
+    created.push(conAnuncio)
+    await conAnuncio.start(true)
+    await vi.waitFor(() => expect(adMock.mediaFetches()).toBe(1))
+    expect(adMock.heads).toEqual(["https://vod.example/480/0.ts"])
+    expect(conAnuncio.status().published).toBe(0)
+    // Al pulsar (newVisit), entra en el VOD con la lista ya preparada.
+    conAnuncio.newVisit()
+    await conAnuncio.waitFor(1, 1000)
+    expect(adMock.mediaFetches()).toBe(1)
+    expect(shape(conAnuncio.publishedForTests)).toBe("V V")
   })
 })
