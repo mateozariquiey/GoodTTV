@@ -18,6 +18,7 @@ import {
   HttpError,
   prefetchTokens,
   prepareStreams,
+  sinRespuesta,
   videoTrackOf,
 } from "./twitch-source"
 
@@ -649,7 +650,8 @@ export const createDirecto = ({
       // Si quien pide ya no espera (hls.js canceló el trozo), nadie leerá la respuesta: no es un error del servidor.
       if (request.signal?.aborted !== true)
         log({ error: String(error).slice(0, 160), ev: "error-servidor" })
-      return reply(error instanceof HttpError ? 502 : 500, TEXT)
+      // También 502 sin red: con un 500, Media3 descarta esa calidad durante un minuto en vez de repetir el trozo.
+      return reply(error instanceof HttpError || sinRespuesta(error) ? 502 : 500, TEXT)
     }
   }
 

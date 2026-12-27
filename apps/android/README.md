@@ -81,6 +81,11 @@ Cada compilación pasa antes `tsc` y `vite build` sobre `web/` (`compilarWebDebu
 `tsconfig.base.json` de la raíz, Gradle se los salta. `bun run verify` no compila el APK ni necesita el SDK: de
 `web/` revisa el estilo con Biome (el `biome.json` de aquí deja fuera las carpetas `build/`) y los tipos con `tsc`.
 
+La release y la de medida pasan por R8, que quita el código y los recursos que no se usan (de 14,6 a 3,2 MB). No cambia
+los nombres (`app/reglas-r8.pro`), así que los errores del registro se leen igual. Lo que quita queda en
+`app/build/outputs/mapping/<variante>/usage.txt`: si una biblioteca nueva falla solo en esas dos variantes, con
+`ClassNotFoundException` o `NoSuchMethodError`, le falta una regla en ese archivo.
+
 La de depuración (`io.github.mateozariquiey.goodttv.debug`, «GoodTTV debug») y la release
 (`io.github.mateozariquiey.goodttv`, «GoodTTV») conviven en el mismo aparato.
 

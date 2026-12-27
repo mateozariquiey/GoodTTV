@@ -1,6 +1,6 @@
 # Verificación: qué está comprobado y qué falta
 
-A 25 de diciembre de 2026, estas son las pruebas de cada versión y función, sus fechas y lo que
+A 27 de diciembre de 2026, estas son las pruebas de cada versión y función, sus fechas y lo que
 falta por comprobar. El detalle de las pruebas, el procedimiento y las cifras están en
 el [diario](#el-diario), un archivo por versión publicada. Cómo se lanza cada prueba está en
 [desarrollo.md](desarrollo.md).
@@ -20,13 +20,16 @@ el [diario](#el-diario), un archivo por versión publicada. Cómo se lanza cada 
 
 ## Las tres versiones, hoy
 
-La [0.8.1](verificacion/0.8.1.md) acelera los arranques con anuncios de entrada, escapa de pausas
-largas, muestra la espera real durante anuncios inevitables y corrige el desplazamiento lateral de
-Inicio en Android.
+La [0.8.2](verificacion/0.8.2.md) corrige la reanudación al volver a un vídeo en la extensión.
+También reduce las consultas durante las pausas largas y acorta el tiempo entre reintentos sin red.
+El APK de Android pasa de 14,6 a 3,2 MB.
 Las pruebas posteriores se recogen en el [diario de lo aún sin publicar](verificacion/sin-publicar.md).
 
 ### Extensión
 
+- [**Candidata del 27 de diciembre**](verificacion/0.8.2.md#candidata-privada-en-el-s25-y-ardia-27-dic). En Ardia se recargó la extensión,
+  se reprodujeron el directo y las grabaciones y se comprobó la vuelta al vídeo anterior. También
+  pasaron los 57 pasos en Chrome y los 54 en Firefox.
 - **Pruebas automáticas del 14 de diciembre.** Pasan `bun run verify` y la prueba de la interfaz
   en Chrome for Testing (57 pasos), Firefox y Zen (54 en cada uno). El 13 se probaron también
   los recorridos de humo en Chrome y Firefox. En el Helium del sobremesa se probaron los clics
@@ -46,6 +49,9 @@ Las pruebas posteriores se recogen en el [diario de lo aún sin publicar](verifi
 
 ### Android
 
+- [**Candidata con R8 del 27 de diciembre**](verificacion/0.8.2.md#candidata-privada-en-el-s25-y-ardia-27-dic). En el S25 Ultra se conservaron
+  la cuenta y los ajustes al actualizar. Funcionaron el directo, el chat, la imagen en imagen y
+  el envío del avance de una grabación a Ardia. Las [esperas con datos móviles](verificacion/0.8.2.md#datos-móviles-y-fotogramas-perdidos-27-dic) se observaron en ambas versiones.
 - [**La 0.7.1 en el S25 Ultra y en el emulador**](verificacion/0.7.1.md#android). El 13 de diciembre,
   en el teléfono con wifi y la APK de medida, se probaron el primer canal, los cambios de canal,
   los VOD, el retroceso y el paso de vídeo a audio y vuelta. En doce saltos a 1080p60 se llegó
@@ -74,6 +80,8 @@ Las pruebas posteriores se recogen en el [diario de lo aún sin publicar](verifi
 
 ### TV
 
+- En la [candidata del 27 de diciembre](verificacion/0.8.2.md#candidata-privada-en-el-s25-y-ardia-27-dic)
+  pasaron los 13 recorridos con Electron y Xvfb, incluidos la reproducción y el reintento tras un fallo de red.
 - **No está instalada en ninguna TV desde hacia el 19 de octubre.** Lo último comprobado en una TV de verdad, con el
   mando, es la 0.2.2 y la 0.2.3, el 16 de octubre: el audio por HDMI, la decodificación por hardware, el mando y leer a
   3 m ([diario](verificacion/0.2.1-0.2.3.md#en-el-mini-pc-la-tv-y-el-mando)).
@@ -137,5 +145,6 @@ tienen añadidos posteriores al final.
 | [0.7.2.md](verificacion/0.7.2.md) | 17 dic | Directos con anuncio de entrada y sin grabación pública |
 | [0.8.0.md](verificacion/0.8.0.md) | 17 dic | Canales fijados, Inicio, búsqueda, chat, gestos y reproducción |
 | [0.8.1.md](verificacion/0.8.1.md) | 20-25 dic | Arranque rápido en canales con anuncios, escape de pausas largas, aviso real de espera y desplazamiento de Inicio en Android |
-| [sin-publicar.md](verificacion/sin-publicar.md) | Desde el 25 dic | Lo que se compruebe después de la 0.8.1 |
+| [0.8.2.md](verificacion/0.8.2.md) | 26-27 dic | Reanudación, pausas, cortes de red y el APK reducido con R8 |
+| [sin-publicar.md](verificacion/sin-publicar.md) | Desde el 27 dic | Lo que se compruebe después de la 0.8.2 |
 

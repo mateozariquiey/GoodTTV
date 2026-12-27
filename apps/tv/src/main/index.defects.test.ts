@@ -39,8 +39,10 @@ const setup = () => {
     exit: vi.fn(() => exited.resolve()),
     getAppPath: vi.fn(() => "/application"),
     configureHostResolver: vi.fn(),
+    getLocale: vi.fn(() => "en-US"),
     getName: vi.fn(() => "App"),
     getPath: vi.fn(() => "/profile"),
+    getPreferredSystemLanguages: vi.fn(() => ["en-US"]),
     isPackaged: false,
     quit: vi.fn(),
     requestSingleInstanceLock: vi.fn(() => true),
@@ -98,7 +100,13 @@ const setup = () => {
   vi.doMock("./local-server", () => ({ startLocalServer }))
   vi.doMock("./input-router", () => ({ createInputRouter }))
   vi.doMock("./ipc", () => ({ registerIpc }))
-  vi.doMock("@goodttv/servicios", () => ({ EmoteCatalog, EventSubChat, LocalStore, TwitchService }))
+  vi.doMock("@goodttv/servicios", () => ({
+    EmoteCatalog,
+    EventSubChat,
+    guestCatalog: vi.fn(() => ({})),
+    LocalStore,
+    TwitchService,
+  }))
   vi.doMock("./settings-store", () => ({ SettingsStore }))
   vi.doMock("./token-vault", () => ({ TokenVault }))
 

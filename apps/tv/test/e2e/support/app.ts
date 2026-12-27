@@ -8,6 +8,7 @@ import {
   _electron as electron,
   type Page,
 } from "@playwright/test"
+import { startDisplay } from "./display"
 
 const XDOTOOL = process.env["E2E_XDOTOOL"] ?? "xdotool"
 const xdotool = (...args: string[]): string =>
@@ -77,7 +78,17 @@ const fitWindow = (pid: number): void => {
   throw new Error("App window not found")
 }
 
-export const test = base.extend<Fixtures>({
+export const test = base.extend<Fixtures, { display: undefined }>({
+  // One X display per worker, open while the worker lives.
+  display: [
+    // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures from this pattern.
+    async ({}, use) => {
+      const close = await startDisplay()
+      await use(undefined)
+      close()
+    },
+    { auto: true, scope: "worker" },
+  ],
   app: async ({ lang, seed }, use) => {
     const profile = await mkdtemp(join(tmpdir(), "twitch-port-e2e-"))
     await writeSeed(profile, seed)

@@ -7,7 +7,8 @@ import { RelayFalso, redFalsa } from "./relay-falso"
 import { syncEvent, tagOf } from "./relays"
 
 // Dos dispositivos de la misma persona (el navegador y el teléfono), cada uno con lo suyo guardado, y los relays que
-// comparten.
+// comparten. Los plazos son los de verdad, así que los grupos que los esperan van con describe.concurrent: cada prueba
+// tiene sus propios relays, reloj y dispositivos (world), y una detrás de otra sumaban 16 s.
 
 const memory = (storage?: { full: boolean }): TextStorage => {
   let text: string | undefined
@@ -277,7 +278,7 @@ describe("la sincronización entre dos dispositivos", () => {
   })
 })
 
-describe("con la página a la vista", () => {
+describe.concurrent("con la página a la vista", () => {
   const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
 
   const opened = (relays: readonly RelayFalso[]): number =>
@@ -385,7 +386,7 @@ describe("con la página a la vista", () => {
   })
 })
 
-describe("la ronda que lanza un aviso", () => {
+describe.concurrent("la ronda que lanza un aviso", () => {
   const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
 
   it("ocultar la página a media ronda no le corta la publicación", async () => {
@@ -454,7 +455,7 @@ describe("la ronda que lanza un aviso", () => {
   })
 })
 
-describe("relays que fallan o mienten", () => {
+describe.concurrent("relays que fallan o mienten", () => {
   it("uno que no contesta no retrasa la ronda: quien espera recibe lo del otro a tiempo", async () => {
     const { clock, device, relays } = world()
     const [pc, phone] = [device(), device()]
@@ -507,7 +508,7 @@ describe("relays que fallan o mienten", () => {
   })
 })
 
-describe("activar, unirse y dejarlo", () => {
+describe.concurrent("activar, unirse y dejarlo", () => {
   it("unirse con otro código estando ya activada no cambia de grupo", async () => {
     const { clock, device, relays } = world()
     const [pc, other, phone] = [device(), device(), device()]
@@ -647,7 +648,7 @@ describe("activar, unirse y dejarlo", () => {
   })
 })
 
-describe("cuándo se publica", () => {
+describe.concurrent("cuándo se publica", () => {
   it("lo urgente sale enseguida, y quien espera a la ronda en curso recibe lo del otro", async () => {
     const { clock, device } = world()
     const [pc, phone] = [device(), device()]

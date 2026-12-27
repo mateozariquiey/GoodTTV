@@ -39,6 +39,11 @@ export const createRedNativa = (nativeFetch: typeof fetch, origin: string): type
       headers: { "x-goodttv-peticion": encode(JSON.stringify(native)) },
       signal: request.signal,
     })
+    // Lo que la app no puede decir con un código: sin respuesta de Twitch, falla como cualquier fetch sin red (y no se
+    // confunde con un 502 de Twitch), y un 304, que WebResourceResponse no admite, llega como un 204.
+    const estado = response.headers.get("x-goodttv-estado")
+    if (estado === "sin-red") throw new TypeError("Failed to fetch")
+    if (estado === "304") return new Response(null, { headers: response.headers, status: 304 })
     // Como la respuesta original: quien la lea resuelve con ella las URL relativas.
     Object.defineProperty(response, "url", { value: url.href })
     return response

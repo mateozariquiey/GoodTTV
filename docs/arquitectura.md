@@ -640,6 +640,15 @@ existía porque su `parent` lo exigía.
   novedades, hls.js pregunta sin `_HLS_msn` y, si vuelve igual, no pregunta otra vez hasta pasados
   `TARGETDURATION`/2 (6,5 s con relleno): un trozo del VOD podía tardar hasta 6,5 s de más en
   llegar al reproductor. `playlistLoadPolicy` espera esas respuestas hasta 25 s.
+  - **En pausa, en la extensión,** hls.js también seguiría recargando la lista (120 por minuto entre las cuatro sesiones).
+    A los 2 min se para la carga y el motor queda en reserva, con una sola sesión, como al ver el VOD. A los 5 min ya no
+    se le avisa y se para solo. La imagen sigue, y al reanudar se vuelve a abrir el directo o, desde la página, la
+    grabación donde se pausó (`PAUSE_SLEEP_MS`, en `useHlsPlayer.ts`). Con la imagen en imagen abierta no se para, porque
+    reanudar la cerraría. La TV, que no tiene «Ir al directo», no cambia.
+  - **En pausa, en Android,** Media3 sigue recargando la lista y el motor consultando a Twitch (~125 listas por minuto).
+    Cuando lo pausado sale de la lista (~100 s), la recarga siguiente se queda esperando (`Freno`, en
+    `MotorDataSource.kt`) y el motor se para solo por inactividad. La imagen y los mandos siguen, y al reanudar se
+    vuelve a abrir el directo o, desde la página, la grabación donde se pausó.
 - **Carga progresiva** (`progressive: true`, con el `FetchLoader`): cada fragmento se añade al vídeo
   a medida que llega. El último de Twitch (PREFETCH) se descarga mientras se codifica, durante unos
   2 s; antes el búfer solo crecía al completarse cada fragmento y bajaba a ~1 s justo antes. El

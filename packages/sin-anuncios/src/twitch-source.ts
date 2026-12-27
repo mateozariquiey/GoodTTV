@@ -54,21 +54,40 @@ export class HttpError extends Error {
 // suscriptores). Un fallo de la red o de Twitch (5xx, 429, gql sin datos) no dice nada del canal: se reintenta.
 export class NotLiveError extends Error {}
 
-export const getText = async (
+// Twitch no ha contestado: no hay red o se ha agotado el plazo.
+export class NoNetworkError extends Error {}
+
+// Lo dice usher (NoNetworkError) o, en las demás peticiones, fetch (TypeError o TimeoutError). Una respuesta con error
+// (un 502, por ejemplo) es de Twitch y no cuenta.
+export const sinRespuesta = (error: unknown): boolean =>
+  error instanceof NoNetworkError ||
+  error instanceof TypeError ||
+  (error instanceof Error && error.name === "TimeoutError")
+
+const pedir = (
   url: string,
   init: RequestInit = {},
   red: Fetch = globalFetch,
   timeoutMs = 8000,
-): Promise<string> => {
-  const response = await red(url, {
+): Promise<Response> =>
+  red(url, {
     ...init,
     headers: { "User-Agent": USER_AGENT, ...init.headers },
     redirect: "error",
     signal: AbortSignal.timeout(timeoutMs),
   })
+
+const textoDe = (response: Response): Promise<string> => {
   if (!response.ok) throw new HttpError(response.status)
   return response.text()
 }
+
+export const getText = async (
+  url: string,
+  init: RequestInit = {},
+  red: Fetch = globalFetch,
+  timeoutMs = 8000,
+): Promise<string> => textoDe(await pedir(url, init, red, timeoutMs))
 
 const readBytes = async (url: string, red: Fetch, limit?: number): Promise<Bytes> => {
   const response = await red(url, {
@@ -652,7 +671,7 @@ export const openVariant = async (
       if (entry?.prepared === preparation) delete entry.prepared
       if (error instanceof NotLiveError) throw error
       // Un error de red puede incluir la URL completa de usher.
-      if (!(error instanceof HttpError)) throw new Error("fallo de red en usher")
+      if (!(error instanceof HttpError)) throw new NoNetworkError("fallo de red en usher")
       const { status } = error
       if (status === 400 || status === 401 || status === 403) {
         const map = tokenMap(cache, source)
@@ -721,6 +740,7 @@ export class Vod implements VodSource {
   segments: readonly VodSegment[] = []
   private url: string | null = null
   private lastPlaylist: string | null = null
+  private etag: string | null = null
 
   constructor(
     private readonly channel: string,
@@ -753,15 +773,22 @@ export class Vod implements VodSource {
     if (variant === undefined) throw new Error("el VOD no tiene vídeo")
     this.url = variant.url
     this.lastPlaylist = null
+    this.etag = null
     this.id = id
     this.recordedAt = Number.isFinite(recordedAt) ? recordedAt : null
   }
 
   async refresh(): Promise<void> {
     if (this.url === null) return
-    // Durante un relleno se consulta cada medio segundo, pero un trozo suele
-    // durar diez. No reconstruir miles de entradas si siguen siendo las mismas.
-    const text = await getText(this.url, {}, this.red)
+    // Durante un relleno se consulta cada medio segundo, pero un trozo suele durar diez. Con el ETag de la última,
+    // Twitch contesta 304 y sin cuerpo si no ha cambiado: en una emisión larga la lista pasa de 500 KB, y ni Android ni
+    // la TV tienen una caché que lo haga por su cuenta (Chrome sí).
+    const headers: HeadersInit = this.etag === null ? {} : { "If-None-Match": this.etag }
+    const response = await pedir(this.url, { headers }, this.red)
+    if (this.etag !== null && response.status === 304) return
+    const text = await textoDe(response)
+    this.etag = response.headers.get("etag")
+    // Si llega entera y es la misma, tampoco se reconstruyen miles de entradas.
     if (text === this.lastPlaylist) return
     const base = this.url.split("?")[0]?.replace(/[^/]*$/, "") ?? ""
     const absolute = (name: string): string => (name.startsWith("http") ? name : base + name)

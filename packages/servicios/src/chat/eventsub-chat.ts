@@ -177,11 +177,19 @@ export class EventSubChat {
     const session = this.#session
     this.#broadcasterId = broadcasterId
     this.#queue = []
-    clearTimeout(this.#retryTimer)
+    this.#cancelRetry()
     this.#incoming = channelQueue(this.#api, broadcasterId)
     this.#status("connecting")
     void this.#start(session)
     return session
+  }
+
+  // The network is back: a pending reconnection does not wait out its backoff (up to 30 s without chat).
+  public networkBack(): void {
+    if (this.#retryTimer === undefined) return
+    this.#cancelRetry()
+    this.#failures = 0
+    void this.#start(this.#session)
   }
 
   public close(): void {
@@ -191,7 +199,7 @@ export class EventSubChat {
     this.#queue = []
     clearTimeout(this.#flushTimer)
     this.#flushTimer = undefined
-    clearTimeout(this.#retryTimer)
+    this.#cancelRetry()
     this.#dropSubscriptions()
     this.#invalidateSockets()
   }
@@ -375,11 +383,17 @@ export class EventSubChat {
     this.#status("reconnecting")
     const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.#failures)
     this.#failures += 1
-    clearTimeout(this.#retryTimer)
+    this.#cancelRetry()
     const session = this.#session
     this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = undefined
       if (session === this.#session && this.#socket === undefined) void this.#start(session)
     }, delay)
+  }
+
+  #cancelRetry(): void {
+    clearTimeout(this.#retryTimer)
+    this.#retryTimer = undefined
   }
 
   #armWatchdog(): void {

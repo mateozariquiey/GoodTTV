@@ -23,6 +23,7 @@ import {
   playlistDelayIncrease,
   preparedVariant,
   probeTime,
+  sinRespuesta,
   Vod,
   type VodSegment,
   type VodSource,
@@ -48,6 +49,10 @@ const BACKUP_STEP_MS = 1200 // separación entre aperturas de respaldo en segund
 const VOD_DEFER_MS = 6000 // posponer la apertura del VOD hasta que el vídeo ya reproduzca
 const CACHED_PLAYLIST_TTL_MS = 2500 // ventana breve para absorber recargas _HLS_msn en vuelo justo tras cambiar de calidad
 const STALL_MS = 20_000 // una lista que no avanza en este tiempo (fin o reinicio de la emisión) se vuelve a abrir
+// Tras un fallo al abrir una sesión, la espera se dobla hasta este tope. Si Twitch no ha contestado (casi siempre,
+// sin red), el tope es corto: con el largo el directo tardaba hasta 30 s más en volver que la red.
+const REOPEN_MAX_MS = 30_000
+const REOPEN_NO_NETWORK_MAX_MS = 4000
 const VOD_RETURN_WAIT_MS = 25_000 // al volver del relleno, cuánto se espera al VOD antes de saltarse lo que falte
 // Con el directo por delante del cursor, cuánto se espera en total a que el VOD llegue a él, aunque siga creciendo
 // (un VOD muy atrasado no alcanzaría nunca el directo que se conserva).
@@ -804,14 +809,17 @@ export class Empalme {
       if (variant.broadcastId !== null) this.broadcastId = variant.broadcastId
       if (!this.deferVod) this.openVod() // en arranque rápido se pospone unos segundos tras empezar a publicar
     } catch (error) {
-      // Canal sin emisión u otro fallo: se reintenta con espera creciente (2, 4, 8… hasta 30 s). Solo si lo dice Twitch
+      // Canal sin emisión u otro fallo: se reintenta con espera creciente (2, 4, 8… hasta su tope). Solo si lo dice Twitch
       // cuenta como que no emite: sin red o con Twitch fallando, la interfaz no debe decir que el canal está apagado.
       if (error instanceof NotLiveError) this.failedOpens.add(session.type)
       else this.failedOpens.delete(session.type)
       session.state = "error"
       session.url = null
       session.variants = []
-      session.backoff = Math.min(30_000, (session.backoff || 1000) * 2)
+      session.backoff = Math.min(
+        sinRespuesta(error) ? REOPEN_NO_NETWORK_MAX_MS : REOPEN_MAX_MS,
+        (session.backoff || 1000) * 2,
+      )
       session.retryAt = Date.now() + session.backoff
       this.log({ error: String(error).slice(0, 160), ev: "error-abrir", type: session.type })
       if (this.staggerBackups) this.launchBackups(false)

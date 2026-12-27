@@ -160,7 +160,8 @@ export const ChannelView = ({
   )
   const skip = useCallback(
     (seconds: number) => {
-      if (seekPaused(seconds, !canRewind) || seconds > 0 || state.phase !== "ready") return
+      // Hacia delante solo falla tras una pausa larga, con la lista parada (useHlsPlayer): también al VOD.
+      if (seekPaused(seconds, !canRewind) || state.phase !== "ready") return
       openRewind(shownAt() + seconds * 1000)
     },
     [canRewind, openRewind, seekPaused, shownAt, state.phase],
@@ -344,6 +345,8 @@ export const ChannelView = ({
                   // Dentro de la lista, sin salir del directo; hacia delante, como mucho hasta el directo.
                   if (seekPaused(to - dvr.position)) return
                   if (dvr.duration - to >= DVR_MIN_BACK_S) openRewind(dvr.start + to * 1000)
+                  // El final de la barra, tras una pausa larga: la lista está parada, y se vuelve a abrir el directo.
+                  else if (to > dvr.position) goLive()
                 }}
                 storyboard={null}
                 time={dvr.position}

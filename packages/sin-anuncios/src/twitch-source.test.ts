@@ -78,7 +78,7 @@ describe("sessionKind", () => {
 // (`vod`); anota a dónde se pidió.
 const fakeRed = (vod = "#EXTM3U\n") => {
   const hosts: string[] = []
-  const red = vi.fn(async (input: RequestInfo | URL) => {
+  const red = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     hosts.push(url.hostname)
     if (url.hostname === "gql.twitch.tv") {
@@ -206,6 +206,36 @@ describe("Vod", () => {
       elapsed: 20,
       url: "https://v.example/3.ts",
     })
+  })
+
+  it("con ETag pregunta solo si ha cambiado, y al abrir otra vez la vuelve a pedir entera", async () => {
+    const { red } = fakeRed()
+    const vod = new Vod("canal", null, red)
+    await vod.open()
+    const pedida = () => new Headers(red.mock.lastCall?.[1]?.headers).get("If-None-Match")
+    const lista = (trozo: string, etag: string) =>
+      new Response(`#EXTM3U\n#EXTINF:10,\n${trozo}\n`, { headers: { ETag: etag } })
+    red.mockResolvedValueOnce(lista("0.ts", '"uno"'))
+    await vod.refresh()
+    expect(pedida()).toBeNull()
+    const first = vod.segments
+    red.mockResolvedValueOnce(new Response(null, { status: 304 }))
+    await vod.refresh()
+    expect(pedida()).toBe('"uno"')
+    expect(vod.segments).toBe(first)
+    red.mockResolvedValueOnce(lista("1.ts", '"dos"'))
+    await vod.refresh()
+    expect(vod.segments[0]?.url).toBe("https://v.example/1.ts")
+    // Un fallo entre medias no pierde la lista ni la etiqueta.
+    red.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    await expect(vod.refresh()).rejects.toThrow()
+    expect(vod.segments).toHaveLength(1)
+    red.mockResolvedValueOnce(new Response(null, { status: 304 }))
+    await vod.refresh()
+    expect(pedida()).toBe('"dos"')
+    await vod.open()
+    await vod.refresh()
+    expect(pedida()).toBeNull()
   })
 
   it("lee la hora de cada trozo y, al que no la trae, le da la del anterior más su duración", async () => {

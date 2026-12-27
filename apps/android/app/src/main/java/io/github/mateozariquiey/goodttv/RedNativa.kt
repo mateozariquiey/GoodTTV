@@ -26,6 +26,9 @@ private val PERMITIDOS_PRECARGA = listOf("ttvnw.net", "live-video.net")
 // lista de variante da 403 con un Origin ajeno), y las demás las pone la conexión.
 private val NO_REENVIAR = setOf("origin", "referer", "host", "content-length", "accept-encoding", "x-goodttv-peticion")
 
+// Lo que un código HTTP no puede decirle a la página (web/red-nativa.ts): un 304 de Twitch o que no ha habido respuesta.
+private const val CABECERA_ESTADO = "x-goodttv-estado"
+
 // Se parsea una sola vez con el propio parser de OkHttp (HttpUrl) para evitar discrepancias de host, puerto o userinfo.
 private fun validarUrl(urlTexto: String, dominios: List<String>): HttpUrl? {
     val url = urlTexto.toHttpUrlOrNull() ?: return null
@@ -97,6 +100,11 @@ class RedNativa {
                 "${url.host} $metodo $estado ${respuesta.protocol} " +
                     "${SystemClock.elapsedRealtime() - inicio}ms simultaneas=$simultaneas hilo=${Thread.currentThread().name}",
             )
+            if (estado == 304) {
+                // WebResourceResponse no admite los 3xx. La página lo vuelve a poner en 304 (web/red-nativa.ts).
+                respuesta.close()
+                return vacia(204, "No Content", mapOf(CABECERA_ESTADO to "304"))
+            }
             if (estado in 300..399) {
                 respuesta.close()
                 return vacia(502, "Bad Gateway")
@@ -105,7 +113,7 @@ class RedNativa {
                 .filterKeys { it.lowercase() !in setOf("content-encoding", "transfer-encoding", "connection") }
                 .mapValues { it.value.joinToString(", ") }
             val tipo = respuesta.header("Content-Type") ?: "application/octet-stream"
-            val sinCuerpo = metodo == "HEAD" || estado == 204 || estado == 304
+            val sinCuerpo = metodo == "HEAD" || estado == 204
             val cuerpo: InputStream = if (sinCuerpo) {
                 respuesta.close()
                 ByteArrayInputStream(ByteArray(0))
@@ -125,7 +133,7 @@ class RedNativa {
             )
         } catch (error: IOException) {
             Log.w("GoodTTVRed", "${url.host} falló: ${error.javaClass.simpleName}")
-            return vacia(502, "Bad Gateway")
+            return vacia(502, "Bad Gateway", mapOf(CABECERA_ESTADO to "sin-red"))
         } finally {
             enCurso.decrementAndGet()
         }

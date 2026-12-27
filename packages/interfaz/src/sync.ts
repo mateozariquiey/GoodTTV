@@ -1,5 +1,5 @@
 import type { SyncJoinResult, SyncStatus } from "@goodttv/contratos"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { idiomaActual, t } from "./idioma"
 
 // La sincronización con los otros dispositivos de la persona (D57; la extensión y Android), para sus pantallas: el
@@ -131,20 +131,20 @@ export const useSyncedVersion = (): number => {
 // ronda en curso, o tras su plazo (1,5 s). Así, al abrirlo nada más volver a la app, empieza donde se dejó en el otro
 // dispositivo, y no donde se quedó en este. Con un destino explícito (key nula) no hay que esperar.
 export const useSyncSettled = (key: string | null): boolean => {
-  const [settled, setSettled] = useState(() => (window.api.sync === undefined ? key : undefined))
+  // La espera pertenece a cada apertura. Si B sigue pendiente al volver a A, el último
+  // vídeo listo aún es A, pero la primera apertura de A ya no sirve para reanudarlo.
+  const opening = useMemo(() => ({ key }), [key])
+  const [settled, setSettled] = useState<typeof opening>()
+  const { sync } = window.api
   useEffect(() => {
-    const { sync } = window.api
-    if (key === null || sync === undefined) {
-      setSettled(key)
-      return undefined
-    }
+    if (opening.key === null || sync === undefined) return undefined
     let active = true
     void sync.settled().then(() => {
-      if (active) setSettled(key)
+      if (active) setSettled(opening)
     })
     return () => {
       active = false
     }
-  }, [key])
-  return key === null || settled === key
+  }, [opening, sync])
+  return key === null || sync === undefined || settled === opening
 }

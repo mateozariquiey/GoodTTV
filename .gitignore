@@ -19,3 +19,6 @@ investigacion/navegador/datos/captura-*.png
 investigacion/navegador/datos/capturas/*
 !investigacion/navegador/datos/capturas/chromium-trymacs-01.png
 __pycache__/
+
+# Los tráileres montados: los hace herramientas/trailer/montar.sh.
+/herramientas/trailer/goodttv-trailer-*.mp4

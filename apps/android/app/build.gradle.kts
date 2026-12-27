@@ -29,8 +29,8 @@ android {
         targetSdk = 36
         // La versión de la familia (D18); el código, para que Android instale cada una encima de la anterior:
         // mayor × 10 000 + menor × 100 + parche.
-        versionCode = 801
-        versionName = "0.8.1"
+        versionCode = 802
+        versionName = "0.8.2"
         // Si la WebView se puede inspeccionar por CDP (chrome://inspect): solo en las variantes para depurar y medir.
         buildConfigField("boolean", "CDP", "false")
         // Si escribe la batería en logcat para medir la potencia (Bateria.kt): solo en la variante para medir.
@@ -67,6 +67,11 @@ android {
             // Sin la ficha, el APK sale sin firmar (app-release-unsigned.apk) y no se puede instalar.
             signingConfig = if (fichaFirma.isFile) signingConfigs["propia"] else null
             manifestPlaceholders["nombre"] = "GoodTTV"
+            // R8 quita del APK lo que no se usa de Media3, AndroidX y Kotlin (código y recursos). La variante medida lo
+            // hereda, así que se mide lo mismo que se publica.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "reglas-r8.pro")
         }
         // Para medir los reproductores (medir/medir.mjs): como la release, sin depurar, porque una app depurable corre con
         // ART en modo depuración y gastaría más CPU en Media3; pero con CDP para leer la WebView, otro id y la clave de

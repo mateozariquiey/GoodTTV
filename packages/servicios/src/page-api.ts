@@ -194,6 +194,7 @@ export const createPageApi = ({
       for (const listener of batches) listener(batch)
     },
   })
+  addEventListener("online", () => chat.networkBack())
   const local = new LocalStore(localData)
   const guest = guestCatalog(channels)
   const sync =

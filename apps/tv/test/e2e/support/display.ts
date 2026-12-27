@@ -7,13 +7,15 @@ import type { Readable } from "node:stream"
 // E2E_XVFB / E2E_XDOTOOL (and E2E_LD_LIBRARY_PATH) when they are not on PATH.
 // Without Xvfb and xdotool, E2E_WAYLAND=<socket> runs the suite in a headless Wayland compositor
 // that is already running (Weston, see app.ts).
-// Without E2E_DISPLAY, Xvfb picks the first free display itself, so two runs on the same machine
-// never share one. With E2E_DISPLAY, a display that is already in use is an error.
+// Without E2E_DISPLAY, Xvfb picks the first free display itself, so neither two runs on the same
+// machine nor two workers of the same run ever share one: keys and focus stay apart, which is what
+// lets the suite run in parallel. With E2E_DISPLAY there is a single display (and a single worker,
+// playwright.config.ts), and one that is already in use is an error.
 const DISPLAY = process.env["E2E_DISPLAY"]
 
 // The critical path needs channels that are live right now. Without E2E_CHANNELS it takes the most watched ones
 // from Twitch's public GraphQL (as a guest), so the suite does not depend on a fixed list being on air.
-const pickLiveChannels = async (): Promise<void> => {
+export default async function pickLiveChannels(): Promise<void> {
   if (process.env["E2E_CHANNELS"] !== undefined) return
   try {
     const response = await fetch("https://gql.twitch.tv/gql", {
@@ -38,10 +40,10 @@ const pickLiveChannels = async (): Promise<void> => {
   }
 }
 
-export default async function startDisplay(): Promise<() => Promise<void>> {
-  await pickLiveChannels()
+// Opens this worker's display (support/app.ts) and returns how to close it.
+export const startDisplay = async (): Promise<() => void> => {
   if (process.env["E2E_HEADED"] !== undefined || process.env["E2E_WAYLAND"] !== undefined)
-    return async () => {}
+    return () => undefined
   const xvfb = process.env["E2E_XVFB"] ?? "Xvfb"
   // -displayfd 3: Xvfb writes its display number to fd 3 once it accepts connections. Waiting
   // for that, not for the socket, means another server's socket can never pass for ours.
@@ -101,7 +103,7 @@ export default async function startDisplay(): Promise<() => Promise<void>> {
     })
   })
   process.env["DISPLAY"] = display
-  return async () => {
+  return () => {
     server.kill("SIGTERM")
   }
 }

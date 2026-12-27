@@ -5,7 +5,7 @@ import { usePlatform } from "../platform"
 import { alignBufferedEnd, LiveAbrController, watchCell } from "./live-abr"
 import { chooseQuality, chosenLiveQuality } from "./live-quality"
 import { startLive } from "./live-start"
-import { initialAbrHint } from "./prewarm"
+import { initialAbrHint, prewarmStream } from "./prewarm"
 import { aheadOf, nextMediaRecovery, playedMeter, STUCK_WATCH, watchStuck } from "./stuck"
 import { chooseVolume, chosenVolume, type Volume } from "./volume"
 
@@ -44,6 +44,12 @@ const INITIAL: PlayerState = {
 const STALL_MS = 20_000
 const AD_CHECK_MS = 2000
 const END_WATCH_MS = 5000
+// Una pausa larga del directo. Pasado PAUSE_SLEEP_MS, lo pausado ya no está en la lista (abarca ~100 s): se deja de
+// cargar, y el motor sigue una sola sesión de Twitch (en reserva, como al ver el VOD) para volver al momento. Pasado
+// PAUSE_KEEP_MS ya no se le avisa, y se para solo: una pestaña olvidada en pausa no pide nada.
+const PAUSE_SLEEP_MS = 2 * 60_000
+const PAUSE_KEEP_MS = 5 * 60_000
+const PAUSE_PING_MS = 20_000 // antes de que el motor lo suelte por inactividad (30 s), como useLiveReturn
 // Margen hasta el final de la lista, en fragmentos del directo. Con la carga progresiva, el último (PREFETCH, que se
 // descarga mientras se codifica) se añade a medida que llega: con 2,5 quedan 1-2 s de búfer.
 const SYNC_SEGMENTS = 2.5
@@ -136,6 +142,7 @@ type PlayerOwner = {
   readonly element: HTMLElement
   readonly latency: React.RefObject<number | null>
   readonly patch: (next: Partial<PlayerState>) => void
+  readonly restart: () => void
   readonly seeker: React.RefObject<((seconds: number, orStart: boolean) => number | null) | null>
   readonly setPictureInPicture: (on: boolean) => void
   readonly setRewound: (on: boolean) => void
@@ -195,6 +202,8 @@ export const useHlsPlayer = (
     setState((current) => ({ ...current, ...next }))
   }, [])
 
+  const retry = useCallback(() => setAttempt((value) => value + 1), [])
+
   const visitNow = useRef<PlayerVisit | null>(null)
   const justKept = useRef<PlayerVisit | null>(null) // recogido al montar: el efecto de abajo no crea otro
   const leaving = useRef({ pictureInPicture, rewound, state })
@@ -222,6 +231,7 @@ export const useHlsPlayer = (
         element,
         latency,
         patch,
+        restart: retry,
         seeker,
         setPictureInPicture,
         setRewound,
@@ -355,6 +365,7 @@ export const useHlsPlayer = (
     element.replaceChildren(video)
     let stopWatchingCell: (() => void) | undefined
     const visitId = crypto.randomUUID().replaceAll("-", "")
+    const standbyId = crypto.randomUUID().replaceAll("-", "")
     const visit: PlayerVisit = {
       channel,
       destroy: () => {
@@ -363,10 +374,13 @@ export const useHlsPlayer = (
         clearInterval(loadingWatch)
         if (catchup !== undefined) clearInterval(catchup)
         if (endWatch !== undefined) clearInterval(endWatch)
+        clearTimeout(sleepTimer)
         visit.owner.seeker.current = null
         stopWatchingCell?.()
         hls?.destroy()
         closeStream?.(visitId, hueco)
+        // Al reanudar tras una pausa larga, el motor en reserva pasa a la visita nueva. Si no, se va con esta.
+        if (asleep && !waking) closeStream?.(standbyId, hueco)
         video.pause()
         video.removeAttribute("src")
         video.load()
@@ -374,7 +388,16 @@ export const useHlsPlayer = (
       },
       hueco,
       mode,
-      owner: { element, latency, patch, seeker, setPictureInPicture, setRewound, setState },
+      owner: {
+        element,
+        latency,
+        patch,
+        restart: retry,
+        seeker,
+        setPictureInPicture,
+        setRewound,
+        setState,
+      },
       quality,
       setCell: (cell) => {
         stopWatchingCell?.()
@@ -387,6 +410,9 @@ export const useHlsPlayer = (
     let hls: Hls | undefined
     let catchup: ReturnType<typeof setInterval> | undefined
     let endWatch: ReturnType<typeof setInterval> | undefined
+    let sleepTimer: ReturnType<typeof setTimeout> | undefined
+    let waking = false
+    let asleep = false // tras una pausa larga: ya no carga, y al reanudar se vuelve a abrir el canal
     let everPlayed = false // el directo ya llegó a verse: desde entonces vigila endWatch, abajo
     // Esta visita ha acabado en error o sin directo. Un «playing» tardío del <video> (pausar y seguir con lo que queda
     // en el búfer) no la devuelve a «ready»: hace falta «Reintentar».
@@ -776,7 +802,33 @@ export const useHlsPlayer = (
     video.addEventListener("pause", () => {
       if (holdsPause) player.config.liveMaxLatencyDuration = Number.POSITIVE_INFINITY
     })
+    // La pausa larga (PAUSE_SLEEP_MS). Sin «Ir al directo» (la TV) se queda como estaba.
+    const keepStandby = (until: number): void => {
+      if (performance.now() >= until) return
+      if (!document.hidden) prewarmStream(channel, mode, "dvr", { hueco, id: standbyId })
+      sleepTimer = setTimeout(() => keepStandby(until), PAUSE_PING_MS)
+    }
+    const sleepLater = (): void => {
+      if (!canGoLive || asleep) return
+      clearTimeout(sleepTimer)
+      sleepTimer = setTimeout(() => {
+        if (!active || over || !video.paused) return
+        // Reanudar cambia de <video>, y eso cerraría la imagen en imagen: mientras esté abierta, sigue cargando.
+        if (document.pictureInPictureElement === video) return sleepLater()
+        asleep = true
+        player.stopLoad()
+        keepStandby(performance.now() + PAUSE_KEEP_MS - PAUSE_SLEEP_MS)
+      }, PAUSE_SLEEP_MS)
+    }
+    video.addEventListener("pause", sleepLater)
+    video.addEventListener("play", () => {
+      clearTimeout(sleepTimer)
+      if (!active || !asleep || waking) return
+      waking = true
+      visit.owner.restart()
+    })
     visit.owner.seeker.current = (seconds, orStart) => {
+      if (asleep) return null // la lista ya no vale: más atrás, el VOD, y «Ir al directo» lo abre de nuevo (play)
       const details = player.latestLevelDetails
       const targetLatency = player.targetLatency
       if (details === null || targetLatency === null || video.readyState === 0) return null
@@ -861,6 +913,7 @@ export const useHlsPlayer = (
     patch,
     platformHls,
     quality,
+    retry,
   ])
 
   // Al volver a ser visible (tras apagarse la pantalla), sigue salvo que la persona hubiera pausado.
@@ -928,7 +981,6 @@ export const useHlsPlayer = (
     chooseQuality(next)
     setQualityState(next)
   }, [])
-  const retry = useCallback(() => setAttempt((value) => value + 1), [])
   // Imagen en imagen (el navegador saca el vídeo a una ventana pequeña), donde el navegador lo admite. El vídeo es el
   // mismo: no cuesta nada mientras no se usa. Al cambiar de canal o retroceder al VOD hay otro <video>, y se cierra.
   const togglePictureInPicture = useCallback(() => {

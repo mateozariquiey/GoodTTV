@@ -143,8 +143,10 @@ export const Canal = ({
   const { alDirecto, pausar, saltar } = player
   // Los 10 s: dentro de la lista, al momento; más atrás, en el VOD de la emisión (sin él, hasta el principio de la
   // lista). Hacia delante, solo tras retroceder, y como mucho hasta donde se iba.
+  // Tras una pausa larga la lista está parada (frenarPausaLarga, en Reproductor.kt): todo, en el VOD.
   const skip = (seconds: number): void => {
-    if (seconds > 0) {
+    if (estado.frenado && canRewind) openRewind(shownAt() + seconds * 1000)
+    else if (seconds > 0) {
       if (estado.retrocedido) saltar(seconds)
     } else if (-seconds <= player.atras.current || !canRewind) saltar(seconds)
     else openRewind(shownAt() + seconds * 1000)
@@ -342,7 +344,10 @@ export const Canal = ({
                       // Como en la extensión: dentro de la lista, sin salir del directo (hacia delante, como mucho
                       // hasta donde se iba); más atrás, salvo cerca del final, al VOD.
                       const delta = to - dvr.position
-                      if (delta >= 0 || -delta <= player.atras.current) saltar(delta)
+                      if (estado.frenado) {
+                        if (dvr.duration - to < DVR_MIN_BACK_S) alDirecto()
+                        else openRewind(dvr.start + to * 1000)
+                      } else if (delta >= 0 || -delta <= player.atras.current) saltar(delta)
                       else if (dvr.duration - to >= DVR_MIN_BACK_S)
                         openRewind(dvr.start + to * 1000)
                     }}

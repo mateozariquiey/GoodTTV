@@ -27,6 +27,7 @@ export type EstadoMedia3 = {
   readonly calidad: string | null // como la nombra Twitch: 1080p60
   // DVR-1: va por detrás de donde iba antes de retroceder o pausar (con «Ir al directo» se vuelve).
   readonly retrocedido: boolean
+  readonly frenado: boolean // tras una pausa larga, la lista está parada: lo pausado ya no está en ella
   // DVR-1: en pausa, desde cuándo y qué momento se veía (ms, en hora real). Lo lleva la app: también se pausa desde la
   // esquina o el PiP, y la pantalla del canal se desmonta al dejarlo.
   // fuera: lo que se veía al pausar no está en la lista de este reproductor (se volvió a abrir en pausa, al volver a
@@ -53,6 +54,7 @@ const CARGANDO: EstadoMedia3 = {
   esperaAnuncio: null,
   esperando: false,
   fase: "cargando",
+  frenado: false,
   pausa: null,
   pausado: false,
   retrocedido: false,
@@ -65,6 +67,7 @@ const igual = (a: EstadoMedia3, b: EstadoMedia3): boolean =>
   a.pausado === b.pausado &&
   a.calidad === b.calidad &&
   a.retrocedido === b.retrocedido &&
+  a.frenado === b.frenado &&
   a.pausa?.desde === b.pausa?.desde &&
   // Moverse en pausa mueve lo que se veía (Reproductor.kt): si no, al reanudar se abriría el VOD donde se pausó.
   a.pausa?.imagen === b.pausa?.imagen &&
@@ -266,6 +269,7 @@ export const useMedia3 = (
         esperaAnuncio: typeof detalle.esperaAnuncio === "number" ? detalle.esperaAnuncio : null,
         esperando: detalle.esperando,
         fase: detalle.fase,
+        frenado: detalle.frenado,
         pausa:
           detalle.pausadoDesde === null || detalle.imagenPausada === null
             ? null

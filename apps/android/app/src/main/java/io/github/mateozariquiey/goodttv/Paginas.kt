@@ -78,5 +78,5 @@ class Paginas(
 fun deTwitch(url: Uri): Boolean =
     url.scheme == "https" && (url.host == "twitch.tv" || url.host?.endsWith(".twitch.tv") == true)
 
-fun vacia(estado: Int, motivo: String) =
-    WebResourceResponse("text/plain", "utf-8", estado, motivo, emptyMap(), ByteArrayInputStream(ByteArray(0)))
+fun vacia(estado: Int, motivo: String, cabeceras: Map<String, String> = emptyMap()) =
+    WebResourceResponse("text/plain", "utf-8", estado, motivo, cabeceras, ByteArrayInputStream(ByteArray(0)))

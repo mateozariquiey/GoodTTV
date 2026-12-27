@@ -637,7 +637,7 @@ describe("createDirecto", () => {
     expect(global).not.toHaveBeenCalled()
   })
 
-  it("un fallo de red da 500 y se registra", async () => {
+  it("un fallo de red da 502, para que Media3 repita el trozo, y se registra", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -649,7 +649,7 @@ describe("createDirecto", () => {
     await directo.handle(url("/stream/canal/live.m3u8"))
     empalmes[0]?.vodUrls.add(vod)
     const response = await directo.handle(url(`/stream/vod?${new URLSearchParams({ u: vod })}`))
-    expect(response.status).toBe(500)
+    expect(response.status).toBe(502)
     expect(events).toContain("error-servidor")
   })
 

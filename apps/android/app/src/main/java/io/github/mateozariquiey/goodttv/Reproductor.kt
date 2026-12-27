@@ -350,6 +350,7 @@ class Reproductor(
         var proximoAudioMs = 0L
         var fragmentoMs = 2000L
         var medicion: Medicion? = null
+        val freno = Freno() // echado tras una pausa larga: este reproductor ya no recarga la lista (frenarPausaLarga)
         var ajusteDePausa = false // saltar() movió en pausa lo que se veía: falta el ajuste al fotograma clave
         // Tras retroceder o pausar el directo: el desfase (ms) al que vuelve «Ir al directo», el de antes. null si no.
         var directoMs: Long? = null
@@ -797,6 +798,7 @@ class Reproductor(
         val p = player ?: return
         val visita = abierto ?: return
         cancelarRelevo() // al reanudar, se vuelve a mirar (ajustarAudio)
+        if (!pausa && visita.freno.echado) return reabrir()
         if (pausa && visita.que is Directo) {
             if (visita.directoMs == null) visita.directoMs = desfase(p)
             if (visita.pausa == null) {
@@ -819,6 +821,7 @@ class Reproductor(
         val p = player ?: return
         val visita = abierto ?: return
         if (visita.que is Vod) return irA(p.currentPosition / 1000.0 + segundos)
+        if (visita.freno.echado) return reabrir(pausado = true)
         val ventana = ventana(p) ?: return
         if (relevo != null) {
             // El relevo se coloca por donde iba: se vuelve a empezar desde donde se queda.
@@ -849,6 +852,7 @@ class Reproductor(
     fun alDirecto() {
         val p = player ?: return
         val visita = abierto ?: return
+        if (visita.freno.echado) return reabrir()
         val ventana = ventana(p) ?: return
         val directo = posicionDelDirecto(visita, ventana) ?: return
         cancelarRelevo() // ídem: se vuelve a mirar abajo
@@ -1029,6 +1033,7 @@ class Reproductor(
                     .put("pausadoDesde", visita.pausa?.desde ?: JSONObject.NULL)
                     .put("imagenPausada", visita.pausa?.imagen ?: JSONObject.NULL)
                     .put("pausaFuera", visita.pausa?.fuera == true)
+                    .put("frenado", visita.freno.echado)
                     .put(
                         "esperaAnuncio",
                         if (visita.fase == "cargando") visita.esperaAnuncio ?: JSONObject.NULL else JSONObject.NULL,
@@ -1119,7 +1124,11 @@ class Reproductor(
         val http = OkHttpDataSource.Factory(RedCompartida.clienteMedia)
         val nuevoMedidor = MedidorDirecto(anchoInicial)
         val fuentes = DataSource.Factory {
-            EnrutadoDataSource(que.motor, PrefetchDataSource(http.createDataSource(), medidor = nuevoMedidor))
+            EnrutadoDataSource(
+                que.motor,
+                PrefetchDataSource(http.createDataSource(), medidor = nuevoMedidor),
+                visita.freno,
+            )
         }
         if (!que.soloAudio) visita.medicion = Medicion(nuevoMedidor, anchoInicial, clave, wifi)
         val selector = DefaultTrackSelector(contexto, seleccionAdaptable())
@@ -1410,11 +1419,22 @@ class Reproductor(
                 if (!vod) {
                     muestra(visita)
                     consultarEsperaAnuncio(visita)
+                    frenarPausaLarga(visita, nuevo)
                 }
                 cambio()
                 handler.postDelayed(this, if (vod) TIC_VOD_MS else 1000)
             }
         })
+    }
+
+    // Una pausa que dura más que la lista (~100 s): lo que se veía ya no está en ella, así que seguir recargándola no sirve
+    // para reanudar. La imagen y los mandos se quedan como estaban. Al reanudar en la app se vuelve a abrir el canal, y si
+    // hay grabación, la página la abre donde se pausó (Canal.tsx).
+    private fun frenarPausaLarga(visita: Abierto, p: ExoPlayer) {
+        if (!recuperar || visita.freno.echado || visita.pausa == null || p.playWhenReady) return
+        // La posición cuenta desde el principio de la lista, que avanza con el directo: en pausa baja hasta ser negativa.
+        if (ventana(p) == null || p.currentPosition >= 0) return
+        visita.freno.echado = true
     }
 
     // Al abrir dejamos que Media3 vaya al fotograma clave indicado por la lista. Solo corregimos un

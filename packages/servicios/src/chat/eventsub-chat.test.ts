@@ -331,6 +331,33 @@ describe("EventSubChat", () => {
     expect(api.subscribe).toHaveBeenLastCalledWith("channel.chat.clear", "100", "7", "session-b")
   })
 
+  it("when the network is back, reconnects at once instead of waiting out the backoff", async () => {
+    const viewer = vi.fn(async () => ({ scopes: ["user:read:chat"], userId: "7" }))
+    const { chat, sockets } = setup({ viewer })
+    chat.open("100")
+    await tick()
+    sockets[0]?.send(welcome("session-a"))
+    await tick()
+    viewer.mockRejectedValue(new TypeError("Failed to fetch"))
+    sockets[0]?.close()
+    await vi.advanceTimersByTimeAsync(35_000)
+    viewer.mockResolvedValue({ scopes: ["user:read:chat"], userId: "7" })
+    await tick()
+    expect(sockets).toHaveLength(1)
+    chat.networkBack()
+    await tick()
+    expect(sockets).toHaveLength(2)
+    // Con todo en marcha, un aviso de más no abre otra conexión, tampoco cuando habría tocado el reintento.
+    sockets[1]?.send(welcome("session-b"))
+    chat.networkBack()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(sockets).toHaveLength(2)
+    chat.close()
+    chat.networkBack()
+    await tick()
+    expect(sockets).toHaveLength(2)
+  })
+
   it("treats keepalive silence as a dead connection", async () => {
     const { chat, sockets } = setup()
     chat.open("100")

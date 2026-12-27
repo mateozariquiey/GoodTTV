@@ -99,6 +99,9 @@ const { FakeHls, players } = vi.hoisted(() => {
     startLoad(position: number): void {
       this.calls.push(`startLoad ${position}`)
     }
+    stopLoad(): void {
+      this.calls.push("stopLoad")
+    }
   }
   return { FakeHls, players }
 })
@@ -461,6 +464,94 @@ describe("margen que sobra", () => {
     second()
     expect(video.currentTime).toBe(10)
     expect(current?.rewound).toBe(true)
+  })
+
+  describe("una pausa larga", () => {
+    const reservas = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([url]) => String(url))
+        .filter((url) => url.includes("/precalentar?") && url.includes("volver=1"))
+
+    it("a los 2 min deja de cargar con el motor en reserva, a los 5 no pide nada, y reanudar abre de nuevo", async () => {
+      const closeStream = vi.fn()
+      const { player, video } = await open({ closeStream, hls: {} })
+      fire(video, "playing")
+      paused = true
+      fire(video, "pause")
+      wait(119_000)
+      expect(player.calls).not.toContain("stopLoad")
+      expect(reservas()).toHaveLength(0)
+      wait(2000)
+      expect(player.calls).toContain("stopLoad")
+      expect(reservas()).toHaveLength(1)
+      expect(current?.seekBy(-10)).toBeNull()
+      wait(180_000)
+      const pedidas = reservas().length
+      expect(pedidas).toBe(9) // cada 20 s
+      wait(600_000)
+      expect(reservas()).toHaveLength(pedidas)
+      expect(players).toHaveLength(1)
+
+      fire(video, "play")
+      expect(players).toHaveLength(2)
+      // El motor en reserva lo recoge la visita nueva: no se cierra.
+      const reserva = new URL(reservas()[0] ?? "", "https://x.test").searchParams.get("visita")
+      expect(closeStream.mock.calls.map(([visita]) => visita)).not.toContain(reserva)
+    })
+
+    it("con la imagen en imagen abierta sigue cargando: reanudar no debe cerrarla", async () => {
+      const { player, video } = await open({ hls: {} })
+      const pip = vi.fn<() => Element | null>(() => video)
+      Object.defineProperty(document, "pictureInPictureElement", { configurable: true, get: pip })
+      try {
+        fire(video, "playing")
+        paused = true
+        fire(video, "pause")
+        wait(600_000)
+        expect(player.calls).not.toContain("stopLoad")
+        pip.mockReturnValue(null)
+        wait(120_000)
+        expect(player.calls).toContain("stopLoad")
+      } finally {
+        Reflect.deleteProperty(document, "pictureInPictureElement")
+      }
+    })
+
+    it("salir del canal cierra también la reserva", async () => {
+      const closeStream = vi.fn()
+      const { video } = await open({ closeStream, hls: {} })
+      fire(video, "playing")
+      paused = true
+      fire(video, "pause")
+      wait(125_000)
+      const reserva = new URL(reservas()[0] ?? "", "https://x.test").searchParams.get("visita")
+      act(() => root?.unmount())
+      expect(closeStream.mock.calls.map(([visita]) => visita)).toContain(reserva)
+      wait(60_000)
+      expect(reservas()).toHaveLength(1)
+    })
+
+    it("si se reanuda antes, o sin «Ir al directo» (la TV), no cambia nada", async () => {
+      const { player, video } = await open()
+      fire(video, "playing")
+      paused = true
+      fire(video, "pause")
+      wait(60_000)
+      paused = false
+      fire(video, "play")
+      fire(video, "playing")
+      wait(300_000)
+      expect(player.calls).not.toContain("stopLoad")
+      act(() => root?.unmount())
+      canGoLive = false
+      const tv = await open()
+      fire(tv.video, "playing")
+      paused = true
+      fire(tv.video, "pause")
+      wait(600_000)
+      expect(tv.player.calls).not.toContain("stopLoad")
+    })
   })
 
   // La TV no tiene «Ir al directo»: conservarlo la dejaría atrás para siempre.

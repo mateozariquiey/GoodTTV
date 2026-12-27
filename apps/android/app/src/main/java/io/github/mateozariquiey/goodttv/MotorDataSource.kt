@@ -14,6 +14,7 @@ import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 import androidx.media3.datasource.TransferListener
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 // La lista se retiene hasta 20 s (recarga bloqueante) e info hasta 20 s: algo más antes de darla por perdida.
@@ -138,9 +139,26 @@ class MotorDataSource(private val motor: Motor) : BaseDataSource(/* isNetwork= *
     }
 }
 
+// Media3 recarga la lista del directo sin parar, también en pausa, y mientras la pide el motor sigue consultando a Twitch
+// sus sesiones cada 2 s. Al echar el freno (Reproductor.frenarPausaLarga), la recarga siguiente se queda esperando sin
+// gastar nada, y el motor se para solo por inactividad. No se suelta: ese reproductor ya no sigue, y al liberarlo Media3
+// interrumpe el hilo que espera aquí.
+class Freno {
+    @Volatile var echado = false
+
+    fun esperar() {
+        if (!echado) return
+        try {
+            CountDownLatch(1).await()
+        } catch (error: InterruptedException) {
+            throw InterruptedIOException()
+        }
+    }
+}
+
 // Lo que Media3 pide: a ORIGEN, al motor; lo demás (los fragmentos en directo, con URL absolutas de Twitch), por HTTP.
 @OptIn(UnstableApi::class)
-class EnrutadoDataSource(motor: Motor, private val http: DataSource) : DataSource {
+class EnrutadoDataSource(motor: Motor, private val http: DataSource, private val freno: Freno) : DataSource {
     private val local = MotorDataSource(motor)
     private var actual: DataSource? = null
 
@@ -150,7 +168,9 @@ class EnrutadoDataSource(motor: Motor, private val http: DataSource) : DataSourc
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val fuente = if (dataSpec.uri.host == HOST) local else http
+        val delMotor = dataSpec.uri.host == HOST
+        if (delMotor && dataSpec.uri.path?.endsWith("/live.m3u8") == true) freno.esperar()
+        val fuente = if (delMotor) local else http
         actual = fuente
         return fuente.open(dataSpec)
     }

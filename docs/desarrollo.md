@@ -59,7 +59,9 @@ E2E_CHANNELS=canal1,canal2 bun run test:e2e -- critical-path.spec.ts
 Variables: `E2E_XVFB`, `E2E_XDOTOOL` y `E2E_LD_LIBRARY_PATH` si los binarios no están en el
 `PATH`; `E2E_DISPLAY` para fijar la pantalla de Xvfb, que si está ocupada hace fallar el arranque.
 Sin ella, Xvfb elige la primera pantalla libre, así que dos ejecuciones a la vez no comparten
-pantalla ni teclas. El recorrido crítico prueba los canales de `E2E_CHANNELS` en orden hasta
+pantalla ni teclas. Las pruebas corren en paralelo, cada proceso de Playwright con su Xvfb: uno por
+cada tres hilos del procesador y cuatro como mucho, o los que diga `E2E_WORKERS`. Con una pantalla
+fijada (`E2E_DISPLAY`, `E2E_HEADED` o `E2E_WAYLAND`) van de una en una, porque comparten el teclado. El recorrido crítico prueba los canales de `E2E_CHANNELS` en orden hasta
 encontrar dos en directo. Sin esa variable, toma los directos con más espectadores de ese momento.
 
 **Sin Xvfb ni xdotool:** `E2E_WAYLAND=<socket>` usa un compositor Wayland sin pantalla ya en

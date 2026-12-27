@@ -478,6 +478,49 @@ describe("arranque con aperturas a la vez", () => {
     expect(sinEmision.status().offline).toBe(true)
   })
 
+  // Con las aperturas de verdad (openVariant), que cambian el error de fetch por el suyo.
+  it("tras un corte largo de red, vuelve a pedir la lista maestra a los pocos segundos", async () => {
+    vi.useFakeTimers()
+    const token = JSON.stringify({
+      data: {
+        streamPlaybackAccessToken: {
+          signature: "firma",
+          value: JSON.stringify({ expires: Date.now() / 1000 + 3600 }),
+        },
+      },
+    })
+    // Cuánto tarda en volver a pedirla desde que acaba el corte. fallo: lo que pasa con la petición mientras dura.
+    const reabre = async (canal: string, fallo: () => Response): Promise<number> => {
+      let corte = true
+      let pedida = 0
+      const empalme = new Empalme({
+        channel: canal,
+        fetch: async (input) => {
+          if (String(input).startsWith("https://gql.twitch.tv")) return new Response(token)
+          if (corte) return fallo()
+          pedida ||= Date.now()
+          return new Response("", { status: 404 })
+        },
+        sources: ["site", "embed"],
+      })
+      created.push(empalme)
+      void empalme.start()
+      await vi.advanceTimersByTimeAsync(65_000)
+      corte = false
+      const vuelta = Date.now()
+      await vi.advanceTimersByTimeAsync(40_000)
+      return pedida - vuelta
+    }
+    const sinRed = (): Response => {
+      throw new TypeError("Failed to fetch")
+    }
+    const espera = await reabre("sinred", sinRed)
+    expect(espera).toBeGreaterThanOrEqual(0)
+    expect(espera).toBeLessThanOrEqual(6000)
+    // Si Twitch contesta con un fallo, la espera sigue siendo larga.
+    expect(await reabre("caido", () => new Response("", { status: 502 }))).toBeGreaterThan(10_000)
+  })
+
   it("al terminar la emisión, con lo publicado, también dice que no emite", async () => {
     vi.useFakeTimers()
     let fin = false
